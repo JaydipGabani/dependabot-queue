@@ -1,0 +1,105 @@
+package github
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/JaydipGabani/dependabot-queue/internal/queue"
+)
+
+// The caller's State is an observation, not a capability. All four mutation
+// paths redo provenance, file policy, CI, and the final GraphQL read.
+func (c *Client) preflight(ctx context.Context, repo string, prior queue.State) (snapshot, error) {
+	if c.installation == nil {
+		return snapshot{}, errReadOnly
+	}
+	if len(c.required[repo]) == 0 || !shaPattern.MatchString(prior.Head) || !shaPattern.MatchString(prior.Base) {
+		return snapshot{}, errPolicy
+	}
+	s, err := c.inspect(ctx, repo, prior.Number)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if !s.Eligible || s.Head != prior.Head || s.Base != prior.Base {
+		return snapshot{}, errPolicy
+	}
+	return s, nil
+}
+
+func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State) error {
+	s, err := c.preflight(ctx, repo, prior)
+	if err != nil {
+		return err
+	}
+	if !s.Behind && !s.Conflict {
+		return errPolicy
+	}
+	const command = "@dependabot rebase"
+	var result struct {
+		ID   int64
+		Body string
+	}
+	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/issues/"+strconv.Itoa(s.Number)+"/comments", c.installation,
+		map[string]string{"body": command}, &result, http.StatusCreated)
+	if err == nil && (result.ID <= 0 || result.Body != command) {
+		return errInvalid
+	}
+	return err
+}
+
+func (c *Client) Retry(ctx context.Context, repo string, prior queue.State) error {
+	s, err := c.preflight(ctx, repo, prior)
+	if err != nil {
+		return err
+	}
+	if s.Behind || s.Conflict || s.CI != "transient" || s.RunID <= 0 || s.RunID != prior.RunID || s.RunAttempt != prior.RunAttempt {
+		return errPolicy
+	}
+	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/actions/runs/"+strconv.FormatInt(s.RunID, 10)+"/rerun-failed-jobs",
+		c.installation, nil, nil, http.StatusCreated)
+	return err
+}
+
+func (c *Client) Approve(ctx context.Context, repo string, prior queue.State) error {
+	s, err := c.preflight(ctx, repo, prior)
+	if err != nil {
+		return err
+	}
+	if !s.canApprove || s.OwnApproval || c.reviewer == nil {
+		return errPolicy
+	}
+	var result struct {
+		ID       int64
+		User     account
+		State    string
+		Body     string
+		CommitID string `json:"commit_id"`
+	}
+	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+pullPath(s.Number)+"/reviews", c.reviewer,
+		map[string]string{"event": "APPROVE", "commit_id": s.Head, "body": reviewMarker}, &result, http.StatusOK)
+	if err == nil && (result.ID <= 0 || result.User.Login != c.reviewerLogin || result.CommitID != s.Head || result.State != "APPROVED" || result.Body != reviewMarker) {
+		return errInvalid
+	}
+	return err
+}
+
+func (c *Client) Merge(ctx context.Context, repo string, prior queue.State) error {
+	s, err := c.preflight(ctx, repo, prior)
+	if err != nil {
+		return err
+	}
+	if !s.MergeReady || !s.OwnApproval || s.ReviewDecision != "APPROVED" {
+		return errPolicy
+	}
+	var result struct {
+		Merged bool
+		SHA    string
+	}
+	_, err = c.request(ctx, http.MethodPut, "/repos/"+repo+pullPath(s.Number)+"/merge", c.installation,
+		map[string]string{"merge_method": "squash", "sha": s.Head}, &result, http.StatusOK)
+	if err == nil && (!result.Merged || !shaPattern.MatchString(result.SHA)) {
+		return errInvalid
+	}
+	return err
+}

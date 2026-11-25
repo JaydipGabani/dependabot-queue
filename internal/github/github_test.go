@@ -1,0 +1,271 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/JaydipGabani/dependabot-queue/internal/queue"
+)
+
+func prior() queue.State {
+	// Intentionally optimistic: none of these prior decisions authorize a write.
+	return queue.State{Number: 7, Head: head, Base: base, CI: "green", RunID: 42, RunAttempt: 2,
+		Eligible: true, OwnApproval: true, ReviewDecision: "APPROVED", MergeReady: true}
+}
+
+func TestAnonymous(t *testing.T) {
+	f := newFixture()
+	c := f.client(t, false, "build", "DCO", "CodeQL")
+	s, err := c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || !s.Eligible || s.CI != "green" || s.Head != head || s.Base != base ||
+		s.OwnApproval || s.MergeReady || s.ReviewDecision != "" || !strings.Contains(s.Reason, "anonymous") {
+		t.Fatalf("anonymous observation: %+v, %v", s, err)
+	}
+	for _, op := range []func(context.Context, string, queue.State) error{c.Approve, c.Merge, c.Retry, c.Rebase} {
+		if err := op(t.Context(), testRepo, prior()); !errors.Is(err, errReadOnly) {
+			t.Fatalf("anonymous mutation: %v", err)
+		}
+	}
+	if f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
+		t.Fatal("observation attempted a mutation")
+	}
+}
+
+func TestGuardedOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*fixture)
+		op      func(*Client, context.Context, string, queue.State) error
+	}{
+		{"approve", (*fixture).needsReview, (*Client).Approve},
+		{"merge", func(*fixture) {}, (*Client).Merge},
+		{"rebase", (*fixture).diverged, (*Client).Rebase},
+		{"retry", (*fixture).runnerOutage, (*Client).Retry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.prepare(f)
+			c := f.client(t, true, "build", "DCO", "CodeQL")
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || !s.Eligible || f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
+				t.Fatalf("observation: %+v, %v", s, err)
+			}
+			switch tc.name {
+			case "approve":
+				if s.ReviewDecision != "REVIEW_REQUIRED" || s.MergeReady || s.OwnApproval {
+					t.Fatal(s)
+				}
+			case "merge":
+				if s.CI != "green" || !s.MergeReady || !s.OwnApproval || s.ReviewDecision != "APPROVED" {
+					t.Fatal(s)
+				}
+			case "rebase":
+				if s.CI == "green" || !s.Behind || s.MergeReady {
+					t.Fatal(s)
+				}
+			case "retry":
+				if s.CI != "transient" || s.RunID != 42 || s.RunAttempt != 2 || s.MergeReady {
+					t.Fatal(s)
+				}
+			}
+			if err := tc.op(c, t.Context(), testRepo, s); err != nil {
+				t.Fatalf("mutation: %v", err)
+			}
+			if f.writes.Load() != 1 || (f.reviewerRequests.Load() == 1) != (tc.name == "approve") {
+				t.Fatal("incorrect write or reviewer callback count")
+			}
+		})
+	}
+}
+
+func TestMutationsDoNotTrustPriorState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fixture)
+	}{
+		{"closed", func(f *fixture) { f.pr["state"] = "closed" }},
+		{"draft", func(f *fixture) { f.pr["draft"] = true }},
+		{"missing draft", func(f *fixture) { delete(f.pr, "draft") }},
+		{"impersonating login", func(f *fixture) { f.pr["user"].(obj)["id"] = 999 }},
+		{"not a bot", func(f *fixture) { f.pr["user"].(obj)["type"] = "User" }},
+		{"fork", func(f *fixture) { f.pr["head"].(obj)["repo"] = obj{"id": 7, "full_name": testRepo} }},
+		{"nonmaster", func(f *fixture) { f.pr["base"].(obj)["ref"] = "release" }},
+		{"not bot ref", func(f *fixture) { f.pr["head"].(obj)["ref"] = "master" }},
+		{"human committer", func(f *fixture) { f.commit["committer"].(obj)["id"] = 999 }},
+		{"missing verification", func(f *fixture) { delete(f.commit["commit"].(obj), "verification") }},
+		{"unsigned", func(f *fixture) { f.commit["commit"].(obj)["verification"].(obj)["verified"] = false }},
+		{"human coauthor", func(f *fixture) {
+			f.commit["commit"].(obj)["message"] = "bump\n\n  Co-AUTHORED-by: another <another@example.test>"
+		}},
+		{"wrong parent", func(f *fixture) { f.commit["parents"] = []obj{{"sha": ancestor}} }},
+		{"wrong end of chain", func(f *fixture) { f.commit["sha"] = ancestor }},
+		{"truncated commits", func(f *fixture) { f.routes["/pulls/7/commits"] = []obj{} }},
+		{"workflow file", func(f *fixture) { f.comparison["files"].([]obj)[0]["filename"] = ".github/workflows/test.yaml" }},
+		{"vendor", func(f *fixture) { f.comparison["files"].([]obj)[0]["filename"] = "vendor/example/go.mod" }},
+		{"unknown module", func(f *fixture) { f.comparison["files"].([]obj)[0]["filename"] = "new/module/go.mod" }},
+		{"renamed workflow", func(f *fixture) {
+			f.comparison["files"].([]obj)[0]["previous_filename"] = ".github/workflows/test.yaml"
+		}},
+		{"incomplete files", func(f *fixture) { f.pr["changed_files"] = 2 }},
+		{"tip advanced", func(f *fixture) { f.graphRepo["ref"].(obj)["target"] = obj{"oid": ancestor} }},
+		{"head moved", func(f *fixture) { f.prDecision["headRefOid"] = ancestor }},
+		{"partial GraphQL error", func(f *fixture) {
+			f.routes["/graphql"].(obj)["errors"] = []obj{{"message": "private fixture diagnostic"}}
+		}},
+		{"forbidden", func(f *fixture) { f.routes[compare] = 403 }},
+		{"queue only", func(f *fixture) { f.prDecision["isMergeQueueEnabled"] = true }},
+		{"unknown queue status", func(f *fixture) { delete(f.prDecision, "isMergeQueueEnabled") }},
+		{"queued", func(f *fixture) { f.prDecision["isInMergeQueue"] = true }},
+		{"bypass capable installation", func(f *fixture) { f.prDecision["viewerCanMergeAsAdmin"] = true }},
+		{"withdrawn", func(f *fixture) { f.opinion["state"] = "DISMISSED" }},
+		{"latest review not approval", func(f *fixture) { f.opinion["state"] = "COMMENTED" }},
+		{"manual review", func(f *fixture) { f.opinion["body"] = "Approved manually." }},
+		{"requested changes", func(f *fixture) { f.prDecision["reviewDecision"] = "CHANGES_REQUESTED" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.change(f)
+			c := f.client(t, true, "build")
+			for _, op := range []func(context.Context, string, queue.State) error{c.Merge, c.Approve, c.Rebase, c.Retry} {
+				if err := op(t.Context(), testRepo, prior()); err == nil || strings.Contains(err.Error(), "private fixture diagnostic") {
+					t.Fatalf("expected redacted denial, got %v", err)
+				}
+			}
+			if f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
+				t.Fatal("fresh precondition failure did not prevent a write")
+			}
+		})
+	}
+}
+
+func TestMergeRequiresEffectiveApprovalAndCleanState(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fixture)
+	}{
+		{"old head", func(f *fixture) { f.opinion["commit"] = obj{"oid": ancestor} }},
+		{"different login", func(f *fixture) { f.opinion["author"] = obj{"login": "someone-else"} }},
+		{"unknown decision", func(f *fixture) { f.prDecision["reviewDecision"] = nil }},
+		{"required", func(f *fixture) { f.prDecision["reviewDecision"] = "REVIEW_REQUIRED" }},
+		{"non clean", func(f *fixture) { f.prDecision["mergeStateStatus"] = "BLOCKED" }},
+		{"mergeability unknown", func(f *fixture) { f.pr["mergeable"] = nil }},
+		{"graph rollup red", func(f *fixture) { f.rollup["state"] = "ERROR" }},
+		{"graph rollup pending", func(f *fixture) { f.rollup["state"] = "EXPECTED" }},
+		{"missing latest review", func(f *fixture) { f.prDecision["reviews"] = obj{"nodes": []obj{}, "totalCount": 1} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.change(f)
+			c := f.client(t, true, "build")
+			if err := c.Merge(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+				t.Fatal("merge allowed")
+			}
+		})
+	}
+	f := newFixture()
+	c := f.client(t, true, "build")
+	for _, s := range []queue.State{{Number: 7, Head: ancestor, Base: base}, {Number: 7, Head: head, Base: ancestor}} {
+		if err := c.Merge(t.Context(), testRepo, s); err == nil || f.writes.Load() != 0 {
+			t.Fatal("allowed changed revision")
+		}
+	}
+}
+
+func TestUnconfiguredRepoCannotRebase(t *testing.T) {
+	f := newFixture()
+	f.diverged()
+	c := f.client(t, true)
+	if err := c.Rebase(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+		t.Fatal("unconfigured repository allowed a comment write")
+	}
+}
+
+func TestCIRequiresEveryExpectedProviderAndObservedRollup(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		names      []string
+		change     func(*fixture)
+	}{
+		{"no config", "missing", nil, func(*fixture) {}},
+		{"no Actions job", "missing", []string{"DCO", "CodeQL"}, func(*fixture) {}},
+		{"one job missing", "missing", []string{"build", "test"}, func(*fixture) {}},
+		{"same name legacy status", "missing", []string{"build", "test"}, func(f *fixture) {
+			f.routes[statuses] = obj{"sha": head, "state": "success", "total_count": 1, "statuses": []obj{{"context": "test", "state": "success"}}}
+		}},
+		{"lookalike build", "missing", []string{"build"}, func(f *fixture) { f.check["app"] = obj{"id": 777} }},
+		{"lookalike DCO", "missing", []string{"build", "DCO"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["app"] = obj{"id": 15368} }},
+		{"lookalike CodeQL", "missing", []string{"build", "CodeQL"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[2]["app"] = obj{"id": 15368} }},
+		{"skipped required", "missing", []string{"build"}, func(f *fixture) { f.check["conclusion"] = "skipped" }},
+		{"pending other", "pending", []string{"build"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["status"] = "queued" }},
+		{"red other", "failed", []string{"build"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["conclusion"] = "failure" }},
+		{"legacy red", "failed", []string{"build"}, func(f *fixture) {
+			f.routes[statuses] = obj{"sha": head, "state": "failure", "total_count": 1, "statuses": []obj{{"context": "cla", "state": "failure"}}}
+		}},
+		{"timed out", "failed", []string{"build"}, func(f *fixture) { f.check["conclusion"] = "timed_out" }},
+		{"cancelled", "failed", []string{"build"}, func(f *fixture) {
+			f.runnerOutage()
+			f.check["conclusion"], f.job["conclusion"], f.job["runner_id"] = "cancelled", "cancelled", 6
+		}},
+		{"wrong head", "error", []string{"build"}, func(f *fixture) { f.check["head_sha"] = ancestor }},
+		{"truncated check page", "error", []string{"build"}, func(f *fixture) { f.routes[checks].(obj)["total_count"] = 4 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.change(f)
+			s, err := f.client(t, true, tc.names...).Inspect(t.Context(), testRepo, 7)
+			if tc.want == "error" {
+				if err == nil || s.Eligible || s.CI == "green" {
+					t.Fatalf("expected failed observation, got %+v, %v", s, err)
+				}
+			} else if err != nil || s.CI != tc.want || s.MergeReady {
+				t.Fatalf("want %s, got %+v, %v", tc.want, s, err)
+			}
+		})
+	}
+}
+
+func TestRetryRejectsUnprovenInfrastructureFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fixture)
+	}{
+		{"bad URL", func(f *fixture) { f.check["details_url"] = "https://elsewhere.invalid/actions/runs/42/job/3" }},
+		{"old run head", func(f *fixture) { f.routes["/actions/runs/42"].(obj)["head_sha"] = ancestor }},
+		{"different repo", func(f *fixture) {
+			f.routes["/actions/runs/42"].(obj)["head_repository"] = obj{"id": 99, "full_name": testRepo}
+		}},
+		{"different suite", func(f *fixture) { f.routes["/actions/runs/42"].(obj)["check_suite_id"] = 123 }},
+		{"wrong event", func(f *fixture) { f.routes["/actions/runs/42"].(obj)["event"] = "pull_request_target" }},
+		{"assigned runner", func(f *fixture) { f.job["runner_id"] = 5 }},
+		{"old job attempt", func(f *fixture) { f.job["run_attempt"] = 1 }},
+		{"executed a step", func(f *fixture) { f.job["steps"] = []obj{{"conclusion": "failure"}} }},
+		{"unobserved failed sibling", func(f *fixture) {
+			f.routes[jobs] = obj{"total_count": 2, "jobs": []obj{f.job, {"id": 9, "run_id": 42, "run_attempt": 2, "head_sha": head, "status": "completed", "conclusion": "failure"}}}
+		}},
+		{"startup without infrastructure evidence", func(f *fixture) {
+			f.routes["/actions/runs/42"].(obj)["conclusion"] = "startup_failure"
+			f.routes["/check-runs/3/annotations"] = []obj{{"annotation_level": "failure", "message": "invalid workflow"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			f.runnerOutage()
+			tc.change(f)
+			c := f.client(t, true, "build")
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || s.CI != "failed" || s.RunID != 0 || c.Retry(t.Context(), testRepo, prior()) == nil || f.writes.Load() != 0 {
+				t.Fatalf("unproven failure: %+v, %v", s, err)
+			}
+		})
+	}
+	f := newFixture()
+	f.runnerOutage()
+	c := f.client(t, true, "build")
+	stale := prior()
+	stale.RunAttempt--
+	if c.Retry(t.Context(), testRepo, stale) == nil || f.writes.Load() != 0 {
+		t.Fatal("retried a later run attempt")
+	}
+}
