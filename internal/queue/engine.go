@@ -1,0 +1,265 @@
+package queue
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"sync"
+	"time"
+)
+
+// Keep our own value copy: changing the exported discovery list must not grant
+// the worker permission to contact a fifth repository.
+var fixedRepos = Repositories
+
+type Engine struct {
+	api   GitHub
+	mode  string
+	log   *slog.Logger
+	pilot map[string]map[int]bool
+	store *store
+	now   func() time.Time
+
+	pass   sync.Mutex
+	closed bool
+}
+
+// Open constructs a queue for the four fixed repositories. Observe needs no
+// state directory and never writes to GitHub or disk. Approve and merge need
+// an exclusive, persistent 0700 directory and a nonempty pilot. Positive
+// numbers select individual PRs; true at number zero selects ALL eligible PRs
+// in that repository. Only the CLI's explicit --all-eligible option should
+// set that sentinel. False entries grant nothing. The pilot is copied.
+func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[string]map[int]bool) (*Engine, error) {
+	if api == nil || nilValue(reflect.ValueOf(api)) {
+		return nil, errors.New("queue: a GitHub implementation is required")
+	}
+	switch mode {
+	case "observe", "approve", "merge":
+	default:
+		return nil, fmt.Errorf("queue: unsupported mode %q", mode)
+	}
+	selected := make(map[string]map[int]bool)
+	for repo, numbers := range pilot {
+		if !slices.Contains(fixedRepos[:], repo) {
+			return nil, fmt.Errorf("queue: repository %q is outside the fixed list", repo)
+		}
+		anyEnabled := false
+		for n, enabled := range numbers {
+			if n < 0 {
+				return nil, fmt.Errorf("queue: invalid pilot PR number %d", n)
+			}
+			anyEnabled = anyEnabled || enabled
+		}
+		if anyEnabled {
+			selected[repo] = maps.Clone(numbers)
+		}
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	e := &Engine{api: api, mode: mode, log: log, pilot: selected, now: time.Now}
+	if mode != "observe" {
+		if len(selected) == 0 {
+			return nil, errors.New("queue: write mode requires an explicit pilot")
+		}
+		st, err := openStore(dir)
+		if err != nil {
+			return nil, err
+		}
+		e.store = st
+	}
+	return e, nil
+}
+
+func nilValue(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	}
+	return false
+}
+
+// Pass polls each repository independently. Overlapping passes are rejected;
+// a caller can cancel a pass using ctx. Read failures are retried on a future
+// pass; a failed write is NOT safe to retry solely because it returned an error.
+func (e *Engine) Pass(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("queue: missing context")
+	}
+	if !e.pass.TryLock() {
+		return errors.New("queue: pass already active or engine closing")
+	}
+	defer e.pass.Unlock()
+	if e.closed {
+		return errors.New("queue: engine closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.store != nil {
+		if err := e.store.verify(); err != nil {
+			return err
+		}
+	}
+	var wg sync.WaitGroup
+	var errs [len(fixedRepos)]error
+	for i, repo := range fixedRepos {
+		wg.Go(func() { errs[i] = e.poll(ctx, repo) })
+	}
+	wg.Wait()
+	return errors.Join(ctx.Err(), errors.Join(errs[:]...))
+}
+
+// Close waits for an active pass before releasing its process lock.
+func (e *Engine) Close() error {
+	e.pass.Lock()
+	defer e.pass.Unlock()
+	if e.closed {
+		return nil
+	}
+	e.closed = true
+	if e.store != nil {
+		return e.store.dir.Close()
+	}
+	return nil
+}
+
+func (e *Engine) poll(ctx context.Context, repo string) error {
+	pilot := e.pilot[repo]
+	observe := e.mode == "observe"
+	if !observe && len(pilot) == 0 {
+		return nil
+	}
+	list, err := e.api.List(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("list %s: %w", repo, err)
+	}
+	list = slices.Clone(list)
+	slices.SortFunc(list, func(a, b Candidate) int {
+		if d := a.Created.Compare(b.Created); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.Number, b.Number)
+	})
+	count := make(map[int]int, len(list))
+	for _, c := range list {
+		count[c.Number]++
+	}
+	var errs []error
+	var blockedBy int
+	for _, c := range list {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		n := c.Number
+		l := e.log.With("mode", e.mode, "repo", repo, "pr", n)
+		if n <= 0 || c.Created.IsZero() || count[n] != 1 {
+			l.Warn("queue decision", "reason", "invalid or duplicate list entry")
+			errs = append(errs, fmt.Errorf("%s#%d: invalid or duplicate list entry", repo, n))
+			continue
+		}
+		if !observe && !pilot[0] && !pilot[n] {
+			l.Info("queue decision", "reason", "outside pilot")
+			continue
+		}
+		s, err := e.api.Inspect(ctx, repo, n)
+		if err != nil {
+			l.Warn("queue decision", "reason", "inspection failed")
+			errs = append(errs, fmt.Errorf("inspect %s#%d: %w", repo, n, err))
+			continue
+		}
+		if err := validateState(n, s); err != nil {
+			l.Warn("queue decision", "reason", err.Error())
+			errs = append(errs, fmt.Errorf("inspect %s#%d: %w", repo, n, err))
+			continue
+		}
+		var h history
+		if e.store != nil {
+			h = e.store.repos[repo].PRs[n]
+		}
+		now := e.now().UTC()
+		d := decide(e.mode, s, h, now)
+		l = l.With("head", s.Head, "base", s.Base, "ci", s.CI)
+		if blockedBy != 0 {
+			l = l.With("behind_pr", blockedBy)
+		}
+		l.Info("queue decision", "decision", d.kind, "reason", d.reason, "detail", s.Reason)
+		if observe {
+			// Show every candidate, including those behind the simulated front.
+			if blockedBy == 0 && d.kind != skip && d.kind != manual {
+				blockedBy = n
+			}
+			continue
+		}
+		switch d.kind {
+		case skip:
+			continue
+		case manual:
+			// Remember the latest manual reason, but always Inspect again: CI
+			// can recover on the very same head after a maintainer's rerun.
+			if err := e.store.note(repo, s, d.reason); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+			continue
+		case wait:
+			return errors.Join(errs...)
+		}
+		if err := e.issue(ctx, repo, s, d.kind, now); err != nil {
+			errs = append(errs, err)
+			if err := e.store.health(); err != nil {
+				break
+			}
+			// Unknown outcome quarantines this PR, not its entire repository.
+			continue
+		}
+		if d.kind == merge || (d.kind == approve && e.mode == "approve") {
+			// Never prefetch the next snapshot. A merge may have changed its base.
+			continue
+		}
+		break // Wait for fresh evidence on a subsequent pass.
+	}
+	return errors.Join(errs...)
+}
+
+func (e *Engine) issue(ctx context.Context, repo string, s State, kind action, now time.Time) error {
+	allowed := e.pilot[repo]
+	if s.Number <= 0 || (!allowed[0] && !allowed[s.Number]) ||
+		(e.mode != "merge" && !(e.mode == "approve" && kind == approve)) {
+		return errors.New("queue: write outside configured mode or pilot")
+	}
+	var send func(context.Context, string, State) error
+	switch kind {
+	case approve:
+		send = e.api.Approve
+	case merge:
+		send = e.api.Merge
+	case retry:
+		send = e.api.Retry
+	case rebase:
+		send = e.api.Rebase
+	default:
+		return fmt.Errorf("queue: unexpected action %q", kind)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := record{Action: kind, Head: s.Head, Base: s.Base, At: now}
+	if kind == retry {
+		r.RunID, r.Attempt = s.RunID, s.RunAttempt
+	}
+	if err := e.store.reserve(repo, s.Number, r); err != nil {
+		return err
+	}
+	// The intent is now durable. Even a timeout or crash before send is
+	// ambiguous to the next process, so only an acknowledged write clears it.
+	if err := send(ctx, repo, s); err != nil {
+		return fmt.Errorf("%s %s#%d: outcome unknown; manual reconciliation required: %w", kind, repo, s.Number, err)
+	}
+	return e.store.confirm(repo, s.Number)
+}
