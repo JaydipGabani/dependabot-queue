@@ -182,6 +182,124 @@ func TestUnconfiguredRepoCannotRebase(t *testing.T) {
 	}
 }
 
+func TestExistingAutomationReviewIsNotResubmitted(t *testing.T) {
+	f := newFixture()
+	f.opinion["body"] = "<!-- dependabot-queue:automated-approval:v1 -->"
+	c := f.client(t, true, "build")
+	s, err := c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || !s.OwnApproval || c.Approve(t.Context(), testRepo, s) == nil || f.writes.Load() != 0 {
+		t.Fatalf("existing automated vote: %+v, %v", s, err)
+	}
+}
+
+func TestStrictMasterPolicyIsAMergeGate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rule any
+	}{
+		{"no classic rule", nil},
+		{"missing strict flag", obj{"requiresStatusChecks": true}},
+		{"strict disabled", obj{"requiresStatusChecks": true, "requiresStrictStatusChecks": false}},
+		{"checks disabled", obj{"requiresStatusChecks": false, "requiresStrictStatusChecks": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			c := f.client(t, true, "build")
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || !s.OwnApproval || !s.MergeReady {
+				t.Fatalf("expected approved, strict master: %+v, %v", s, err)
+			}
+			f.graphRepo["ref"].(obj)["branchProtectionRule"] = tc.rule
+			if err := c.Merge(t.Context(), testRepo, s); err == nil || f.writes.Load() != 0 {
+				t.Fatal("merge trusted stale master protection")
+			}
+			// Another reviewer approved, so this PR is CLEAN. Posting our own
+			// explicit review must not grant, or require, permission to merge.
+			f.prDecision["reviews"] = obj{"totalCount": 0, "nodes": []obj{}}
+			s, err = c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || s.MergeReady || s.OwnApproval || !s.Eligible || s.CI != "green" {
+				t.Fatalf("expected reviewable but not mergeable: %+v, %v", s, err)
+			}
+			if err := c.Approve(t.Context(), testRepo, s); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 1 {
+				t.Fatalf("review unexpectedly blocked: %v", err)
+			}
+		})
+	}
+}
+
+func TestRebaseRechecksMissingExpectedContext(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prepare  func(*fixture)
+		expected []string
+		rebase   bool
+	}{
+		{"trusted job absent", func(*fixture) {}, []string{"build", "test"}, true},
+		{"expected but not started", func(f *fixture) { f.rollup["state"] = "EXPECTED" }, []string{"build", "test"}, true},
+		{"rollup pending", func(f *fixture) { f.rollup["state"] = "PENDING" }, []string{"build", "test"}, false},
+		{"mergeability unknown", func(f *fixture) { f.pr["mergeable"] = nil }, []string{"build", "test"}, false},
+		{"now green", func(*fixture) {}, []string{"build"}, false},
+		{"other job pending", func(f *fixture) { f.check["status"] = "queued" }, []string{"build", "test"}, false},
+		{"incomplete check page", func(f *fixture) { f.routes[checks].(obj)["total_count"] = 4 }, []string{"build", "test"}, false},
+		{"rollup absent but jobs present", func(f *fixture) {
+			f.prDecision["commits"].(obj)["nodes"].([]obj)[0]["commit"].(obj)["statusCheckRollup"] = nil
+		}, []string{"build"}, false},
+		{"incomplete GraphQL response", func(f *fixture) {
+			delete(f.prDecision["commits"].(obj)["nodes"].([]obj)[0]["commit"].(obj), "statusCheckRollup")
+		}, []string{"build", "test"}, false},
+		{"job present but skipped", func(f *fixture) { f.check["conclusion"] = "skipped" }, []string{"build"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.prepare(f)
+			c := f.client(t, true, tc.expected...)
+			s := prior()
+			s.CI = "missing"
+			err := c.Rebase(t.Context(), testRepo, s)
+			if (err == nil) != tc.rebase || (f.writes.Load() == 1) != tc.rebase {
+				t.Fatalf("rebase = %v, writes = %d", err, f.writes.Load())
+			}
+		})
+	}
+}
+
+func TestFailedCIWinsOverStaleHead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+		prepare       func(*fixture)
+	}{
+		{"anonymous behind", false, func(f *fixture) { f.diverged(); f.check["conclusion"] = "timed_out" }},
+		{"behind and REST red", true, func(f *fixture) {
+			f.diverged()
+			f.check["conclusion"], f.rollup["state"] = "timed_out", "PENDING"
+		}},
+		{"behind with no rollup and REST red", true, func(f *fixture) {
+			f.diverged()
+			f.check["conclusion"] = "timed_out"
+			f.prDecision["commits"].(obj)["nodes"].([]obj)[0]["commit"].(obj)["statusCheckRollup"] = nil
+		}},
+		{"conflicting and GraphQL red", true, func(f *fixture) {
+			f.pr["mergeable"], f.pr["mergeable_state"] = false, "dirty"
+			f.prDecision["mergeable"], f.prDecision["mergeStateStatus"] = "CONFLICTING", "DIRTY"
+			f.rollup["state"] = "FAILURE"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			tc.prepare(f)
+			c := f.client(t, tc.authenticated, "build")
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || !s.Eligible || s.CI != "failed" || (!s.Behind && !s.Conflict) {
+				t.Fatalf("expected manual intervention: %+v, %v", s, err)
+			}
+			if err := c.Rebase(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+				t.Fatal("tried to rebase despite a genuine CI failure")
+			}
+		})
+	}
+}
+
 func TestCIRequiresEveryExpectedProviderAndObservedRollup(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
@@ -197,7 +315,7 @@ func TestCIRequiresEveryExpectedProviderAndObservedRollup(t *testing.T) {
 		{"lookalike build", "missing", []string{"build"}, func(f *fixture) { f.check["app"] = obj{"id": 777} }},
 		{"lookalike DCO", "missing", []string{"build", "DCO"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["app"] = obj{"id": 15368} }},
 		{"lookalike CodeQL", "missing", []string{"build", "CodeQL"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[2]["app"] = obj{"id": 15368} }},
-		{"skipped required", "missing", []string{"build"}, func(f *fixture) { f.check["conclusion"] = "skipped" }},
+		{"skipped required", "failed", []string{"build"}, func(f *fixture) { f.check["conclusion"] = "skipped" }},
 		{"pending other", "pending", []string{"build"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["status"] = "queued" }},
 		{"red other", "failed", []string{"build"}, func(f *fixture) { f.routes[checks].(obj)["check_runs"].([]obj)[1]["conclusion"] = "failure" }},
 		{"legacy red", "failed", []string{"build"}, func(f *fixture) {

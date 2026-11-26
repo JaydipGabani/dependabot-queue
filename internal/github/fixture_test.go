@@ -26,6 +26,8 @@ const (
 	checks   = "/commits/" + head + "/check-runs"
 	statuses = "/commits/" + head + "/status"
 	jobs     = "/actions/runs/42/attempts/2/jobs"
+	// Assert the wire body, independently of the production constant.
+	visibleReview = "Automated dependency-policy approval.\n\n<!-- dependabot-queue:automated-approval:v1 -->"
 )
 
 type fixture struct {
@@ -59,14 +61,15 @@ func newFixture() *fixture {
 	}
 	f.check = check(3, 15368, "build")
 	f.routes[checks] = obj{"total_count": 3, "check_runs": []obj{f.check, check(5, 974774, "DCO"), check(6, 57789, "CodeQL")}}
-	f.opinion = obj{"author": obj{"login": "review-user"}, "state": "APPROVED", "body": "<!-- dependabot-queue:automated-approval:v1 -->", "commit": obj{"oid": head}}
+	f.opinion = obj{"author": obj{"login": "review-user"}, "state": "APPROVED", "body": visibleReview, "commit": obj{"oid": head}}
 	f.rollup = obj{"state": "SUCCESS"}
 	f.prDecision = obj{"number": 7, "state": "OPEN", "isDraft": false, "isCrossRepository": false, "isInMergeQueue": false, "isMergeQueueEnabled": false,
 		"baseRefName": "master", "baseRefOid": base, "headRefName": ref, "headRefOid": head, "mergeable": "MERGEABLE",
 		"mergeStateStatus": "CLEAN", "viewerCanMergeAsAdmin": false, "reviewDecision": "APPROVED", "reviews": obj{"totalCount": 4, "nodes": []obj{f.opinion}},
 		"commits": obj{"nodes": []obj{{"commit": obj{"oid": head, "statusCheckRollup": f.rollup}}}}}
 	f.graphRepo = obj{"databaseId": 154894457, "nameWithOwner": testRepo,
-		"ref": obj{"target": obj{"oid": base}}, "pullRequest": f.prDecision}
+		"ref":         obj{"target": obj{"oid": base}, "branchProtectionRule": obj{"requiresStatusChecks": true, "requiresStrictStatusChecks": true}},
+		"pullRequest": f.prDecision}
 	f.routes["/graphql"] = obj{"data": obj{"repository": f.graphRepo}}
 	return f
 }
@@ -145,6 +148,9 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 					q.Variables["login"] != "review-user" || q.Variables["number"] != float64(7) {
 					t.Error("expected a fresh query of the last unfiltered reviewer action")
 				}
+				if !strings.Contains(strings.Join(strings.Fields(q.Query), " "), `ref(qualifiedName:"refs/heads/master") { target { oid } branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks } }`) {
+					t.Error("query omitted classic strict-check proof on the current master ref")
+				}
 			}
 			data, ok := f.routes[path]
 			if !ok {
@@ -165,8 +171,8 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 		code := http.StatusOK
 		switch req.Method + " " + path {
 		case "POST /pulls/7/reviews":
-			want = map[string]string{"event": "APPROVE", "commit_id": head, "body": reviewMarker}
-			result = obj{"id": 1, "user": obj{"login": "review-user"}, "state": "APPROVED", "commit_id": head, "body": reviewMarker}
+			want = map[string]string{"event": "APPROVE", "commit_id": head, "body": visibleReview}
+			result = obj{"id": 1, "user": obj{"login": "review-user"}, "state": "APPROVED", "commit_id": head, "body": visibleReview}
 		case "PUT /pulls/7/merge":
 			want = map[string]string{"merge_method": "squash", "sha": head}
 			result = obj{"merged": true, "sha": base}

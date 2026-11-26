@@ -8,9 +8,10 @@
 // Do not give the installation an admin or ruleset bypass role.
 //
 // GitHub's review and squash endpoints accept the head SHA, not the base SHA.
-// Strict branch protection must enforce up-to-date CI server-side. Rebase and
-// retry have no atomic revision precondition; the caller owns deduplication
-// and retry budgets, including ambiguous network outcomes after a write.
+// Merge requires fresh proof that master's classic branch protection requires
+// strict, up-to-date status checks. Rule sets alone do not provide this proof.
+// Rebase and retry have no atomic revision precondition; the caller owns
+// deduplication and retry budgets, including ambiguous outcomes after a write.
 package github
 
 import (

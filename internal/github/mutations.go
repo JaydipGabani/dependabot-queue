@@ -32,7 +32,7 @@ func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State) err
 	if err != nil {
 		return err
 	}
-	if !s.Behind && !s.Conflict {
+	if s.CI == "failed" || (!s.Behind && !s.Conflict && s.CI != "missing") {
 		return errPolicy
 	}
 	const command = "@dependabot rebase"
@@ -77,8 +77,8 @@ func (c *Client) Approve(ctx context.Context, repo string, prior queue.State) er
 		CommitID string `json:"commit_id"`
 	}
 	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+pullPath(s.Number)+"/reviews", c.reviewer,
-		map[string]string{"event": "APPROVE", "commit_id": s.Head, "body": reviewMarker}, &result, http.StatusOK)
-	if err == nil && (result.ID <= 0 || result.User.Login != c.reviewerLogin || result.CommitID != s.Head || result.State != "APPROVED" || result.Body != reviewMarker) {
+		map[string]string{"event": "APPROVE", "commit_id": s.Head, "body": reviewBody}, &result, http.StatusOK)
+	if err == nil && (result.ID <= 0 || result.User.Login != c.reviewerLogin || result.CommitID != s.Head || result.State != "APPROVED" || result.Body != reviewBody) {
 		return errInvalid
 	}
 	return err
