@@ -30,10 +30,11 @@ type Engine struct {
 }
 
 // Open constructs a queue for the four fixed repositories. Observe needs no
-// state directory and never writes to GitHub or disk. Approve and merge need
-// an exclusive, persistent 0700 directory and a nonempty pilot. Positive
-// numbers select individual PRs; true at number zero selects ALL eligible PRs
-// in that repository. Only the CLI's explicit --all-eligible option should
+// state directory and never writes to GitHub or disk. A nil pilot observes
+// all four repositories; a non-nil pilot bounds reads to its selection.
+// Approve and merge need an exclusive, persistent 0700 directory and a
+// nonempty pilot. Positive numbers select individual PRs; true at number
+// zero selects ALL eligible PRs in that repository. Only --all-eligible should
 // set that sentinel. False entries grant nothing. The pilot is copied.
 func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[string]map[int]bool) (*Engine, error) {
 	if api == nil || nilValue(reflect.ValueOf(api)) {
@@ -44,7 +45,7 @@ func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[strin
 	default:
 		return nil, fmt.Errorf("queue: unsupported mode %q", mode)
 	}
-	selected := make(map[string]map[int]bool)
+	selected := maps.Clone(pilot) // preserve nil (unbounded observe) vs. explicitly empty
 	for repo, numbers := range pilot {
 		if !slices.Contains(fixedRepos[:], repo) {
 			return nil, fmt.Errorf("queue: repository %q is outside the fixed list", repo)
@@ -58,6 +59,8 @@ func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[strin
 		}
 		if anyEnabled {
 			selected[repo] = maps.Clone(numbers)
+		} else {
+			delete(selected, repo)
 		}
 	}
 	if log == nil {
@@ -133,7 +136,8 @@ func (e *Engine) Close() error {
 func (e *Engine) poll(ctx context.Context, repo string) error {
 	pilot := e.pilot[repo]
 	observe := e.mode == "observe"
-	if !observe && len(pilot) == 0 {
+	readAll := observe && e.pilot == nil
+	if !readAll && len(pilot) == 0 {
 		return nil
 	}
 	list, err := e.api.List(ctx, repo)
@@ -164,8 +168,10 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 			errs = append(errs, fmt.Errorf("%s#%d: invalid or duplicate list entry", repo, n))
 			continue
 		}
-		if !observe && !pilot[0] && !pilot[n] {
-			l.Info("queue decision", "reason", "outside pilot")
+		if !readAll && !pilot[0] && !pilot[n] {
+			if !observe {
+				l.Info("queue decision", "reason", "outside pilot")
+			}
 			continue
 		}
 		s, err := e.api.Inspect(ctx, repo, n)
