@@ -165,6 +165,15 @@ type snapshot struct {
 	canApprove bool
 }
 
+// Mergeability can veto green; it cannot clear a head-bound failure. If the
+// mergeability calculation is still unknown, don't act on CI alone either.
+func (s *snapshot) gateCI(known, allowsGreen bool) {
+	stale := s.Behind || s.Conflict
+	if s.CI != "failed" && ((!stale && !known) || (s.CI == "green" && (stale || !allowsGreen))) {
+		s.CI, s.RunID, s.RunAttempt = "pending", 0, 0
+	}
+}
+
 func (c *Client) Inspect(ctx context.Context, repo string, number int) (queue.State, error) {
 	s, err := c.inspect(ctx, repo, number)
 	if err != nil {
@@ -213,15 +222,12 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 		return s, err
 	}
 	s.Eligible = true
-	knownMerge := p.Mergeable != nil && (p.MergeState == "clean" || p.MergeState == "blocked" || p.MergeState == "unstable" || p.MergeState == "has_hooks")
-	if s.Behind || s.Conflict || !knownMerge {
-		s.CI = "pending"
-	} else if err := r.checkCI(p, &s.State); err != nil {
+	// A change of base does not erase a genuine failure on this head.
+	if err := r.checkCI(p, &s.State); err != nil {
 		return s, err
 	}
-	if p.MergeState == "unstable" && s.CI == "green" {
-		s.CI = "pending"
-	}
+	knownMerge := p.Mergeable != nil && (p.MergeState == "clean" || p.MergeState == "blocked" || p.MergeState == "unstable" || p.MergeState == "has_hooks")
+	s.gateCI(knownMerge, p.MergeState != "unstable")
 
 	if c.installation != nil {
 		if err := r.reviewState(p, &s); err != nil {

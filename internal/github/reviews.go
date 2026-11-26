@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-const reviewMarker = "<!-- dependabot-queue:automated-approval:v1 -->"
+const (
+	reviewMarker = "<!-- dependabot-queue:automated-approval:v1 -->"
+	reviewBody   = "Automated dependency-policy approval.\n\n" + reviewMarker
+)
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$`)
 
@@ -17,7 +20,10 @@ var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$
 const decisionQuery = `query Inspect($owner:String!, $repo:String!, $number:Int!, $login:String!, $withReview:Boolean!) {
   repository(owner:$owner, name:$repo) {
     databaseId nameWithOwner
-    ref(qualifiedName:"refs/heads/master") { target { oid } }
+    ref(qualifiedName:"refs/heads/master") {
+      target { oid }
+      branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks }
+    }
     pullRequest(number:$number) {
       number state isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
       mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin reviewDecision
@@ -51,7 +57,7 @@ type decision struct {
 		Nodes []struct {
 			Commit struct {
 				OID               string
-				StatusCheckRollup *struct{ State string }
+				StatusCheckRollup json.RawMessage
 			}
 		}
 	}
@@ -66,8 +72,11 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 			Repository struct {
 				DatabaseID    int64
 				NameWithOwner string
-				Ref           struct{ Target struct{ OID string } }
-				PullRequest   decision
+				Ref           struct {
+					Target               struct{ OID string }
+					BranchProtectionRule struct{ RequiresStatusChecks, RequiresStrictStatusChecks bool }
+				}
+				PullRequest decision
 			}
 		}
 	}
@@ -107,7 +116,9 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 				return errInvalid
 			}
 			if last.Commit.OID == s.Head {
-				s.OwnApproval = last.State == "APPROVED" && last.Body == reviewMarker
+				// A v1 marker-only review already submitted by us is still our
+				// vote. Only the exact visible body is valid for a new submission.
+				s.OwnApproval = last.State == "APPROVED" && (last.Body == reviewBody || last.Body == reviewMarker)
 				if !s.OwnApproval {
 					s.Eligible, s.Reason = false, "latest reviewer action is not the automated approval; manual review"
 				}
@@ -127,12 +138,19 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 		s.Eligible, s.Reason = false, "changes requested"
 	}
 
-	rollup := d.Commits.Nodes[0].Commit.StatusCheckRollup
+	var rollup *struct{ State string }
+	if err := json.Unmarshal(d.Commits.Nodes[0].Commit.StatusCheckRollup, &rollup); err != nil {
+		return errInvalid
+	}
 	switch {
 	case rollup == nil:
-		s.CI = "missing"
+		// A null rollup does not prove an expected job absent (or clear a
+		// red REST check). Only a complete head-bound check listing can.
+		if s.CI == "green" || s.CI == "transient" {
+			s.CI = "pending"
+		}
 	case rollup.State == "PENDING" || rollup.State == "EXPECTED":
-		if s.CI != "failed" {
+		if s.CI != "failed" && !(rollup.State == "EXPECTED" && s.CI == "missing") {
 			s.CI = "pending"
 		}
 	case rollup.State == "ERROR" || rollup.State == "FAILURE":
@@ -144,17 +162,18 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	}
 	s.Behind = s.Behind || d.MergeStateStatus == "BEHIND"
 	s.Conflict = s.Conflict || d.MergeStateStatus == "DIRTY" || d.Mergeable == "CONFLICTING"
-	if s.Behind || s.Conflict || d.Mergeable != "MERGEABLE" ||
-		(s.CI == "green" && d.MergeStateStatus != "CLEAN" && d.MergeStateStatus != "BLOCKED") {
-		s.CI = "pending"
-	}
+	s.gateCI(d.Mergeable == "MERGEABLE", d.MergeStateStatus == "CLEAN" || d.MergeStateStatus == "BLOCKED")
 	if s.CI != "transient" {
 		s.RunID, s.RunAttempt = 0, 0
 	}
 	current := s.Eligible && !s.Behind && !s.Conflict && s.CI == "green" && p.Mergeable != nil && *p.Mergeable && d.Mergeable == "MERGEABLE"
-	s.MergeReady = current && d.MergeStateStatus == "CLEAN" && p.MergeState == "clean" && s.ReviewDecision != ""
+	clean := current && d.MergeStateStatus == "CLEAN" && p.MergeState == "clean" && s.ReviewDecision != ""
+	// REST can pin only the head. Require positive evidence on the same
+	// master ref that GitHub will reject a merge if the base advances.
+	rule := repo.Ref.BranchProtectionRule
+	s.MergeReady = clean && rule.RequiresStatusChecks && rule.RequiresStrictStatusChecks
 	// BLOCKED is normal while the required approval itself is outstanding.
 	// It is never sufficient to merge.
-	s.canApprove = current && withReview && (s.MergeReady || (d.MergeStateStatus == "BLOCKED" && s.ReviewDecision == "REVIEW_REQUIRED" && p.MergeState == "blocked"))
+	s.canApprove = withReview && (clean || (current && d.MergeStateStatus == "BLOCKED" && s.ReviewDecision == "REVIEW_REQUIRED" && p.MergeState == "blocked"))
 	return nil
 }

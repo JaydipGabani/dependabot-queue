@@ -223,7 +223,7 @@ func (r reader) runnerUnavailable(id int64) (bool, error) {
 
 func (r reader) checkCI(p pull, s *queue.State) error {
 	required := map[string]bool{}
-	missing := len(r.required[r.repo]) == 0
+	missing, unsuitable := len(r.required[r.repo]) == 0, false
 	for _, name := range r.required[r.repo] {
 		required[name] = false
 	}
@@ -272,11 +272,11 @@ func (r reader) checkCI(p pull, s *queue.State) error {
 		ids[c.ID] = true
 		if _, expected := required[c.Name]; expected {
 			if c.App.ID != provider(c.Name) {
-				missing = true // A look-alike check cannot vouch for this job.
+				unsuitable = true // A look-alike check cannot vouch for this job.
 			} else {
 				required[c.Name] = true
 				if c.Conclusion == "skipped" || c.Conclusion == "neutral" {
-					missing = true
+					unsuitable = true
 				}
 			}
 		}
@@ -305,7 +305,9 @@ func (r reader) checkCI(p pull, s *queue.State) error {
 		missing = missing || !observed
 	}
 	switch {
-	case hardFailure || (retry.id != 0 && (pending || missing || len(failedJobs) > 8)):
+	// A present but unsuitable check is not evidence that a check is absent.
+	// With no missing expected jobs, yield instead of requesting a rebase.
+	case hardFailure || (unsuitable && !missing) || (retry.id != 0 && (pending || missing || len(failedJobs) > 8)):
 		s.CI = "failed"
 	case retry.id != 0:
 		s.CI = "failed"
