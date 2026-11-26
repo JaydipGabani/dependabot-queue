@@ -198,7 +198,7 @@ func TestObserveReportsEveryCandidateWithoutStateOrMutations(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	path := filepath.Join(t.TempDir(), "no-state")
-	e, err := Open(path, hub, "observe", slog.New(slog.NewJSONHandler(&logs, nil)), all(Repositories[0]))
+	e, err := Open(path, hub, "observe", slog.New(slog.NewJSONHandler(&logs, nil)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +229,42 @@ func TestObserveReportsEveryCandidateWithoutStateOrMutations(t *testing.T) {
 		if want := []string{"1:wait", "2:skip", "3:merge"}; !slices.Equal(decisions[repo], want) {
 			t.Fatalf("observe %s: %v, want %v", repo, decisions[repo], want)
 		}
+	}
+}
+
+func TestObservePilotBoundsGitHubReads(t *testing.T) {
+	a, b, c := Repositories[0], Repositories[1], Repositories[2]
+	for _, tc := range []struct {
+		name  string
+		pilot map[string]map[int]bool
+		want  map[string][]string
+	}{
+		{"exact and whole repo", map[string]map[int]bool{a: {1: false, 2: true}, b: {0: true}, c: {1: false}},
+			map[string][]string{a: {"list", "inspect:2"}, b: {"list", "inspect:1", "inspect:2"}}},
+		{"explicit empty", map[string]map[int]bool{}, nil},
+		{"false only", map[string]map[int]bool{a: {0: false}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newHub()
+			for _, repo := range Repositories {
+				hub.add(repo, 1, ready(1))
+				hub.add(repo, 2, ready(2))
+			}
+			pass(t, openTestEngine(t, "", hub, "observe", tc.pilot))
+			got := make(map[string][]string)
+			for _, c := range hub.calls {
+				label := string(c.kind)
+				if c.kind != "list" {
+					label = fmt.Sprintf("%s:%d", c.kind, c.s.Number)
+				}
+				got[c.repo] = append(got[c.repo], label)
+			}
+			for _, repo := range Repositories {
+				if !slices.Equal(got[repo], tc.want[repo]) {
+					t.Errorf("%s: API calls %v, want %v", repo, got[repo], tc.want[repo])
+				}
+			}
+		})
 	}
 }
 

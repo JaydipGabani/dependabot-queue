@@ -8,7 +8,7 @@ Overlapping passes are rejected. `Close` waits for the active pass.
 
 | Mode | GitHub behavior |
 | --- | --- |
-| `observe` | List and inspect all four repositories. Log a decision and reason for every feasible candidate, even behind a pending one. Decisions are hypothetical: no journal is read, created or reserved, and no write API is called. |
+| `observe` | With no selection, inspect candidates across all four repositories. With `--candidates`, list only the named repositories and inspect only the named PRs found there. Log a reason for each evaluated PR, even behind a pending one. No journal or GitHub writes. |
 | `approve` | Only submit a review for the inspected green, up-to-date head if it lacks effective automated approval. Never rebase, rerun or merge. An acknowledged review is not resubmitted on that head, even if dismissed. Continue to the next PR after review. |
 | `merge` | Repair as below. Approve an unreviewed green head and end that repository's turn. On a **fresh inspection**, merge only a green, up-to-date head with effective automated approval, `APPROVED` and `MergeReady`. After an acknowledged merge, immediately inspect the next PR against the new base. |
 
@@ -18,6 +18,9 @@ numbers; extend the pilot by adding individual numbers. The CLI's separate
 repository. It does not relax eligibility checks. Nil/empty/false-only
 selections grant no write mode. Unselected PRs never block a pilot. The
 selection is copied at startup and cannot authorize a fifth repository.
+For programmatic observe callers, only a nil pilot means unrestricted reads:
+an explicit empty or false-only pilot makes no GitHub calls. The `[0]` sentinel
+includes every listed candidate in that repository, not in other repositories.
 
 **Queue order.** Ineligible PRs, changes requested, and genuine failures yield
 immediately; a real failure wins even over a stale base. The latest manual
