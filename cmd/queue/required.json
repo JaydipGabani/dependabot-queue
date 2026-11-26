@@ -1,0 +1,6 @@
+{
+  "open-policy-agent/gatekeeper": ["DCO", "dependency-review", "Unit test with coverage"],
+  "open-policy-agent/gatekeeper-library": ["DCO", "dependency-review", "Test scripts"],
+  "open-policy-agent/cert-controller": ["DCO", "CodeQL", "Analyze (go)", "dependency-review", "Lint", "Unit test"],
+  "open-policy-agent/frameworks": ["DCO", "dependency-review", "Unit test"]
+}

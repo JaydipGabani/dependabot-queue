@@ -1,0 +1,93 @@
+# Dependabot Queue
+
+An outbound-only Go worker for four `open-policy-agent` repositories: `gatekeeper`,
+`gatekeeper-library`, `cert-controller`, and `frameworks`. It uses GitHub's API; it does not
+clone repositories, execute PR code, look for labels, or receive webhooks. It is independent
+of any review service on the cluster.
+
+## What it does
+
+Each repository has its own worker. Within a repository it processes the oldest eligible
+non-draft Dependabot PR first. An older genuinely failing PR stays open for human attention
+and yields to newer PRs. An older PR with pending CI waits **in that repository only**.
+Observation reports every selected candidate, including those behind a waiting PR.
+
+| Situation | Behavior in `merge` mode |
+| --- | --- |
+| Wrong bot ID, fork, non-`master` base, unverified/human commits, or non-allowlisted change | Skip; never check out code or edit the PR. |
+| Behind/conflicting branch or expected checks missing | Request one `@dependabot rebase` for this head/base. Evaluate the new head from scratch. |
+| Failed CI | Retry only proven runner-acquisition failures, at most twice per PR across rebases and restarts. Other failures require human investigation. |
+| Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
+| GitHub counts that review and reports the PR clean | Reinspect, then squash-merge with GitHub's expected-head-SHA guard. Never bypass a protection or required merge queue. |
+| Crash or ambiguous write response | Quarantine the PR rather than repeat a possible review, rerun, comment, or merge. Continue other queues. |
+
+The initial file policy is intentionally narrow: selected Go module manifests and **digest-only**
+changes to existing `FROM` references in known Dockerfiles. CI workflow edits, executable
+vendor changes, new Dockerfile instructions and unrecognized paths stay manual. Green CI
+alone isn't a reason to expand the policy. Expected CI names are in
+[the check policy](cmd/queue/required.json); all observed checks must also satisfy the adapter.
+The [queue operations guide](internal/queue/README.md) describes journal durability, limits and recovery.
+
+## Build and try without credentials
+
+Linux; Go 1.25 or newer; no external Go modules. The runtime image has no shell.
+
+```sh
+go test -race -shuffle=on ./...
+go vet ./...
+go build -o bin/queue ./cmd/queue
+./bin/queue --mode=observe --once \
+  --candidates='open-policy-agent/gatekeeper#123,open-policy-agent/frameworks#456'
+```
+
+Replace example PR numbers with actual open Dependabot PRs. Omit `--candidates` to observe all four
+queues. `--once` exits nonzero on an incomplete pass; the long-running worker logs errors and
+resumes polling. Logs contain repository, PR, tested commit and decision, not token bodies.
+Anonymous REST reads share GitHub's low per-IP quota and cannot determine authoritative review
+or merge readiness. Use a bounded pilot. The default interval is **two hours anonymously**, **one
+minute with a configured installation**; long-running anonymous polls below one hour are rejected.
+
+## Deploy alongside an existing service on AKS
+
+Build from a reviewed commit; publish to a registry your cluster already trusts. Use a verified
+image digest, not a floating tag. Pass an explicit kubeconfig/context; don't change the cluster's
+current context. The observer uses a separate namespace, no RBAC grants, no mounted token,
+no credentials, no public endpoint and no persistent volume.
+
+```sh
+docker build --network=none -t "$IMAGE_TAG" .
+docker push "$IMAGE_TAG"
+# IMAGE is a fully qualified <registry>/<repo>@sha256:<digest>
+kubectl --context "$CONTEXT" apply -f deploy/namespace.yaml -f deploy/network.yaml
+kubectl set image --local -f deploy/observer.yaml worker="$IMAGE" -o yaml |
+  kubectl --context "$CONTEXT" apply -f -
+kubectl --context "$CONTEXT" -n dependabot-queue rollout status deployment/observer
+kubectl --context "$CONTEXT" -n dependabot-queue logs deployment/observer
+```
+
+The included NetworkPolicy assumes cluster DNS via `kube-system/kube-dns` and public HTTPS
+egress, and excludes private/link-local/metadata destinations. Adapt DNS or approved egress
+for your cluster. Use an egress firewall if you need domain-level restrictions.
+
+### Moving from observe to writes
+
+1. Follow [GitHub authentication and Azure Key Vault setup](docs/authentication.md). Install on
+   **only** the four repositories, without admin/bypass rights. Never put your `gh` login, PAT,
+   app key, or OAuth token into Git, an image, a command argument or a PR. Confirm maintainers
+   accept automated reviews for this policy.
+2. Run authenticated observation. Verify the expected checks and providers on each repo; use
+   `--required-checks=/etc/dependabot-queue/checks.json` to require additional named jobs.
+3. Give the **single** writer a dedicated `ReadWriteOncePod` Azure Disk PVC. Mount it at
+   `/state`; use `--state=/state/queue` so the worker creates its own private subdirectory.
+   Use a dedicated service account and read-only CSI credential mount. Keep the rotator identity
+   separate. Never start two writers with different journals for the same PRs.
+4. Start `--mode=approve --candidates='open-policy-agent/gatekeeper#123'`. Verify in GitHub that
+   the current head's review changed from `REVIEW_REQUIRED` to `APPROVED` and is attributed to
+   the intended user. This mode **cannot** merge, comment or rerun.
+5. Switch to `--mode=merge` with an explicit shortlist first. Only then opt into `--all-eligible`
+   for ongoing writes. Both write modes require an explicit scope. To stop, scale the worker to
+   zero and suspend the rotator; preserve the PVC and inspect any in-flight intent before resuming.
+
+Do not enable writes against a base without strict up-to-date status checks. GitHub binds its
+merge request to the **head** SHA, not a client-provided base SHA. If a merge queue, another
+reviewer or manual resolution is required, leave the PR for the repository's normal process.

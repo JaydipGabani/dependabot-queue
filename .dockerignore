@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!go.mod
+!cmd/
+!cmd/queue/
+!cmd/queue/*.go
+!cmd/queue/required.json
+!internal/
+!internal/**/
+!internal/**/*.go
+**/*_test.go

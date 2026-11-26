@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/JaydipGabani/dependabot-queue/internal/auth"
+	"github.com/JaydipGabani/dependabot-queue/internal/github"
+	"github.com/JaydipGabani/dependabot-queue/internal/queue"
+)
+
+//go:embed required.json
+var defaultChecks []byte
+
+func target(repo string) bool {
+	for _, r := range queue.Repositories {
+		if r == repo {
+			return true
+		}
+	}
+	return false
+}
+
+func selection(mode, candidates string, all bool) (map[string]map[int]bool, error) {
+	if mode != "observe" && mode != "approve" && mode != "merge" {
+		return nil, errors.New("mode must be observe, approve, or merge")
+	}
+	if all && candidates != "" || mode != "observe" && !all && candidates == "" {
+		return nil, errors.New("choose either an explicit candidate list or --all-eligible; writes require a selection")
+	}
+	if candidates == "" && !all {
+		return nil, nil
+	}
+	s := make(map[string]map[int]bool)
+	if all {
+		for _, r := range queue.Repositories {
+			s[r] = map[int]bool{0: true}
+		}
+		return s, nil
+	}
+	for _, c := range strings.Split(candidates, ",") {
+		r, number, _ := strings.Cut(c, "#")
+		n, err := strconv.Atoi(number)
+		if !target(r) || err != nil || n < 1 || strconv.Itoa(n) != number {
+			return nil, errors.New("invalid candidate; use a canonical owner/repository#positive-number")
+		}
+		if s[r] == nil {
+			s[r] = map[int]bool{}
+		}
+		s[r][n] = true
+	}
+	return s, nil
+}
+
+func checks(data []byte) (map[string][]string, error) {
+	var m map[string][]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, errors.New("invalid required-checks JSON")
+	}
+	if len(m) != len(queue.Repositories) {
+		return nil, errors.New("required checks must cover all four repositories")
+	}
+	for _, repo := range queue.Repositories {
+		if len(m[repo]) == 0 {
+			return nil, errors.New("missing required checks")
+		}
+		for _, name := range m[repo] {
+			if strings.TrimSpace(name) == "" || len(name) > 255 {
+				return nil, errors.New("invalid check name")
+			}
+		}
+	}
+	return m, nil
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("queue", flag.ContinueOnError)
+	fs.SetOutput(out)
+	mode := fs.String("mode", "observe", "observe, approve (reviews only), or merge")
+	candidates := fs.String("candidates", "", "comma-separated owner/repo#number entries; limits the pilot")
+	all := fs.Bool("all-eligible", false, "explicitly process all eligible PRs within the four repositories")
+	state := fs.String("state", "/state", "private state directory; persistent storage required for writes")
+	interval := fs.Duration("interval", 0, "time between passes; default 1m authenticated, 2h anonymous")
+	once := fs.Bool("once", false, "perform one pass then exit")
+	required := fs.String("required-checks", "", "optional JSON check policy file (defaults to embedded policy)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *state == "" || *interval < 0 || (*interval != 0 && *interval < 15*time.Second) {
+		return errors.New("invalid arguments or polling interval")
+	}
+	pilot, err := selection(*mode, *candidates, *all)
+	if err != nil {
+		return err
+	}
+	data := defaultChecks
+	if *required != "" {
+		f, err := os.Open(*required)
+		if err != nil {
+			return errors.New("cannot open required-checks file")
+		}
+		defer f.Close()
+		data, err = io.ReadAll(io.LimitReader(f, 65537))
+		if err != nil || len(data) > 65536 || len(bytes.TrimSpace(data)) == 0 {
+			return errors.New("invalid required-checks file size")
+		}
+	}
+	req, err := checks(data)
+	if err != nil {
+		return err
+	}
+	inst, reviewer, login, err := auth.FromEnv(*mode)
+	if err != nil {
+		return err
+	}
+	if *interval == 0 {
+		*interval = time.Minute
+		if inst == nil {
+			*interval = 2 * time.Hour
+		}
+	}
+	if inst == nil && !*once && *interval < time.Hour {
+		return errors.New("anonymous polling requires at least 1h between passes; use a read-only installation token for minute polling")
+	}
+	log := slog.New(slog.NewJSONHandler(out, nil))
+	engine, err := queue.Open(*state, github.New(inst, reviewer, login, req), *mode, log, pilot)
+	if err != nil {
+		return err
+	}
+	defer engine.Close()
+	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String())
+	for {
+		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		err = engine.Pass(passCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			log.Error("poll incomplete", "error", err)
+		} else {
+			log.Info("poll complete", "mode", *mode)
+		}
+		if *once {
+			return err
+		}
+		timer := time.NewTimer(*interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx, os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
