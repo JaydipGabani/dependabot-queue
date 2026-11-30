@@ -112,8 +112,12 @@ def run(argv, data=None, discard=False):
     env = {k: os.environ[k] for k in ("HOME", "PATH", "AZURE_CONFIG_DIR", "KUBECONFIG") if k in os.environ}
     env.update(AZURE_CORE_COLLECT_TELEMETRY="false", AZURE_LOGGING_ENABLE_LOG_FILE="false",
                AZURE_EXTENSION_USE_DYNAMIC_INSTALL="no", AZURE_CORE_ONLY_SHOW_ERRORS="true")
+    versions = argv[:4] == ["az", "keyvault", "secret", "list-versions"] and not discard
     result = subprocess.run(argv, input=data or b"", env=env, cwd="/", timeout=60,
-                            stdout=subprocess.DEVNULL if discard else subprocess.PIPE, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
+                            stderr=subprocess.PIPE if versions else subprocess.DEVNULL)
+    if versions and result.returncode and b"Code: SecretNotFound" in result.stderr.splitlines():
+        return b"[]"
     check(result.returncode == 0, "Operator CLI failed; check the named context, vault, permissions and enrollment lease.")
     return result.stdout
 
@@ -158,22 +162,12 @@ class Target:
         check(json.loads(cloud) == ["AzureCloud", ".vault.azure.net"], "Expected public Azure Key Vault.")
 
     def versions(self):
-        # Both list operations return metadata, never the prior credential.
-        cmd = self.az + ["list"] + self.vault + ["--include-managed", "true", "--query", "[].{id:id,managed:managed}", "-o", "json"]
-        records = json.loads(self.execute(cmd))
-        check(isinstance(records, list), "Invalid vault metadata.")
-        exists = False
-        for record in records:
-            ident = record["id"].lower()
-            check(ident.startswith(self.secret_prefix) and matches(ident[len(self.secret_prefix):], r"[a-z0-9-]+"), "Unexpected vault metadata.")
-            if ident == self.secret_prefix + STATE:
-                check(not exists and record["managed"] in (None, False), "Refusing to replace a managed or ambiguous secret.")
-                exists = True
-        if not exists:
-            return ()
-        rows = json.loads(self.execute(self.az + ["list-versions"] + self.vault + ["--name", STATE, "--query", "[].{id:id}", "-o", "json"]))
+        rows = json.loads(self.execute(self.az + ["list-versions"] + self.vault + ["--name", STATE, "--query",
+                                                                                   "[].{id:id,managed:managed}", "-o", "json"]))
+        check(isinstance(rows, list) and all(row.get("managed") in (None, False) for row in rows),
+              "Refusing to replace a managed or ambiguous secret.")
         ids = [row["id"].lower() for row in rows]
-        check(ids and all(matches(v, re.escape(self.secret_prefix + STATE) + "/[a-f0-9]{32}") for v in ids),
+        check(len(ids) == len(set(ids)) and all(matches(v, re.escape(self.secret_prefix + STATE) + "/[a-f0-9]{32}") for v in ids),
               "Invalid secret version metadata.")
         return tuple(sorted(ids))
 

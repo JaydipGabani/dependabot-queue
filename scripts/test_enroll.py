@@ -82,10 +82,8 @@ class CLI:
                     "jobs.batch": self.jobs, "pods": self.pods}[argv[argv.index("get") + 1]]
         if "cloud" in argv:
             return b'["AzureCloud", ".vault.azure.net"]'
-        if "list" in argv:
-            return json.dumps([{"id": self.ident, "managed": None}] if self.versions else []).encode()
         if "list-versions" in argv:
-            return json.dumps([{"id": self.ident + "/" + x} for x in self.versions]).encode()
+            return json.dumps([{"id": self.ident + "/" + x, "managed": None} for x in self.versions]).encode()
         if "set" in argv and discard:
             self.publications.append(json.loads(data))
             return
@@ -149,6 +147,23 @@ class Tests(unittest.TestCase):
                 self.assertFalse(cli.publications or gh.ops)
                 if field == "owner":
                     self.assertEqual(cli.owner, value)
+
+    def test_enrollment_needs_metadata_only_for_its_named_secret(self):
+        cli = CLI()
+        self.assertEqual(e.Target(settings(), cli).versions(), ())
+        self.assertEqual(len(cli.argv), 1)
+        self.assertIn("list-versions", cli.argv[0])
+        self.assertIn("reviewer-rotation", cli.argv[0])
+
+    def test_only_explicit_secret_not_found_means_uninitialized(self):
+        argv = ["az", "keyvault", "secret", "list-versions", "--name", "reviewer-rotation"]
+        for error, missing in [(b"Code: SecretNotFound\n", True), (b"Code: Forbidden\n", False)]:
+            with patch.object(e.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr=error)):
+                if missing:
+                    self.assertEqual(e.run(argv), b"[]")
+                else:
+                    with self.assertRaises(e.Stop):
+                        e.run(argv)
 
     def test_rechecks_and_deliberate_replacement(self):
         for scenario in ("version change", "resumed", "stale", "replace"):
