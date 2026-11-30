@@ -247,7 +247,15 @@ func (s *store) health() error {
 }
 
 func (s *store) disable(err error) error {
-	s.failed = fmt.Errorf("queue: writes disabled; reconcile persisted state before restarting: %w", err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disableLocked(err)
+}
+
+func (s *store) disableLocked(err error) error {
+	if s.failed == nil {
+		s.failed = fmt.Errorf("queue: writes disabled; reconcile persisted state before restarting: %w", err)
+	}
 	return s.failed
 }
 
@@ -265,29 +273,38 @@ func (s *store) unchanged(j *journal) error {
 func (s *store) verify() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.verifyLocked()
+}
+
+func (s *store) verifyLocked() error {
 	if s.failed != nil {
 		return s.failed
 	}
 	if err := s.checkDir(); err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	if err := s.checkMarker(); err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	for _, j := range s.repos {
 		if err := s.unchanged(j); err != nil {
-			return s.disable(err)
+			return s.disableLocked(err)
 		}
 	}
 	return nil
 }
 
 func (s *store) reserve(repo string, n int, r record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.verifyLocked(); err != nil {
+		return err
+	}
 	j := s.repos[repo]
 	h := j.PRs[n]
 	h.Writes = append(h.Writes, r)
 	j.PRs[n] = h
-	return s.save(j)
+	return s.persistLocked(j)
 }
 
 func (s *store) confirm(repo string, n int) error {
@@ -316,28 +333,32 @@ func (s *store) save(j *journal) error {
 		return s.failed
 	}
 	if err := s.checkDir(); err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	if _, exists := s.repos[j.Repo]; exists {
 		if err := s.unchanged(j); err != nil {
-			return s.disable(err)
+			return s.disableLocked(err)
 		}
 	}
+	return s.persistLocked(j)
+}
+
+func (s *store) persistLocked(j *journal) error {
 	payload, err := json.Marshal(j)
 	if err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	hash := sha256.Sum256(payload)
 	raw, err := json.Marshal(envelope{State: payload, SHA256: hex.EncodeToString(hash[:])})
 	if err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	if len(raw) >= maxJournalBytes {
-		return s.disable(errors.New("journal size limit; history will not be silently pruned"))
+		return s.disableLocked(errors.New("journal size limit; history will not be silently pruned"))
 	}
 	raw = append(raw, '\n')
 	if err := s.replace(s.path(j.Repo), raw); err != nil {
-		return s.disable(err)
+		return s.disableLocked(err)
 	}
 	j.hash = sha256.Sum256(raw)
 	return nil

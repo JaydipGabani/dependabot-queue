@@ -2,15 +2,21 @@ package github
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/JaydipGabani/dependabot-queue/internal/queue"
 )
 
+var errReservation = errors.New("GitHub mutation requires a write reservation")
+
 // The caller's State is an observation, not a capability. All four mutation
 // paths redo provenance, file policy, CI, and the final GraphQL read.
-func (c *Client) preflight(ctx context.Context, repo string, prior queue.State) (snapshot, error) {
+func (c *Client) preflight(ctx context.Context, repo string, prior queue.State, beforeWrite func() error) (snapshot, error) {
+	if beforeWrite == nil {
+		return snapshot{}, errReservation
+	}
 	if c.installation == nil {
 		return snapshot{}, errReadOnly
 	}
@@ -27,8 +33,8 @@ func (c *Client) preflight(ctx context.Context, repo string, prior queue.State) 
 	return s, nil
 }
 
-func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State) error {
-	s, err := c.preflight(ctx, repo, prior)
+func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State, beforeWrite func() error) error {
+	s, err := c.preflight(ctx, repo, prior, beforeWrite)
 	if err != nil {
 		return err
 	}
@@ -41,15 +47,15 @@ func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State) err
 		Body string
 	}
 	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/issues/"+strconv.Itoa(s.Number)+"/comments", c.installation,
-		map[string]string{"body": command}, &result, http.StatusCreated)
+		map[string]string{"body": command}, &result, http.StatusCreated, beforeWrite)
 	if err == nil && (result.ID <= 0 || result.Body != command) {
 		return errInvalid
 	}
 	return err
 }
 
-func (c *Client) Retry(ctx context.Context, repo string, prior queue.State) error {
-	s, err := c.preflight(ctx, repo, prior)
+func (c *Client) Retry(ctx context.Context, repo string, prior queue.State, beforeWrite func() error) error {
+	s, err := c.preflight(ctx, repo, prior, beforeWrite)
 	if err != nil {
 		return err
 	}
@@ -57,12 +63,12 @@ func (c *Client) Retry(ctx context.Context, repo string, prior queue.State) erro
 		return errPolicy
 	}
 	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/actions/runs/"+strconv.FormatInt(s.RunID, 10)+"/rerun-failed-jobs",
-		c.installation, nil, nil, http.StatusCreated)
+		c.installation, nil, nil, http.StatusCreated, beforeWrite)
 	return err
 }
 
-func (c *Client) Approve(ctx context.Context, repo string, prior queue.State) error {
-	s, err := c.preflight(ctx, repo, prior)
+func (c *Client) Approve(ctx context.Context, repo string, prior queue.State, beforeWrite func() error) error {
+	s, err := c.preflight(ctx, repo, prior, beforeWrite)
 	if err != nil {
 		return err
 	}
@@ -77,15 +83,15 @@ func (c *Client) Approve(ctx context.Context, repo string, prior queue.State) er
 		CommitID string `json:"commit_id"`
 	}
 	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+pullPath(s.Number)+"/reviews", c.reviewer,
-		map[string]string{"event": "APPROVE", "commit_id": s.Head, "body": reviewBody}, &result, http.StatusOK)
+		map[string]string{"event": "APPROVE", "commit_id": s.Head, "body": reviewBody}, &result, http.StatusOK, beforeWrite)
 	if err == nil && (result.ID <= 0 || result.User.Login != c.reviewerLogin || result.CommitID != s.Head || result.State != "APPROVED" || result.Body != reviewBody) {
 		return errInvalid
 	}
 	return err
 }
 
-func (c *Client) Merge(ctx context.Context, repo string, prior queue.State) error {
-	s, err := c.preflight(ctx, repo, prior)
+func (c *Client) Merge(ctx context.Context, repo string, prior queue.State, beforeWrite func() error) error {
+	s, err := c.preflight(ctx, repo, prior, beforeWrite)
 	if err != nil {
 		return err
 	}
@@ -97,7 +103,7 @@ func (c *Client) Merge(ctx context.Context, repo string, prior queue.State) erro
 		SHA    string
 	}
 	_, err = c.request(ctx, http.MethodPut, "/repos/"+repo+pullPath(s.Number)+"/merge", c.installation,
-		map[string]string{"merge_method": "squash", "sha": s.Head}, &result, http.StatusOK)
+		map[string]string{"merge_method": "squash", "sha": s.Head}, &result, http.StatusOK, beforeWrite)
 	if err == nil && (!result.Merged || !shaPattern.MatchString(result.SHA)) {
 		return errInvalid
 	}

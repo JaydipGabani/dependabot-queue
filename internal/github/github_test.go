@@ -3,6 +3,8 @@ package github
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +17,15 @@ func prior() queue.State {
 		Eligible: true, OwnApproval: true, ReviewDecision: "APPROVED", MergeReady: true}
 }
 
+func allowWrite() error { return nil }
+
+func unexpectedReservation(t *testing.T) func() error {
+	return func() error {
+		t.Error("reserved before detecting a preflight failure")
+		return errors.New("unexpected reservation")
+	}
+}
+
 func TestAnonymous(t *testing.T) {
 	f := newFixture()
 	c := f.client(t, false, "build", "DCO", "CodeQL")
@@ -23,8 +34,8 @@ func TestAnonymous(t *testing.T) {
 		s.OwnApproval || s.MergeReady || s.ReviewDecision != "" || !strings.Contains(s.Reason, "anonymous") {
 		t.Fatalf("anonymous observation: %+v, %v", s, err)
 	}
-	for _, op := range []func(context.Context, string, queue.State) error{c.Approve, c.Merge, c.Retry, c.Rebase} {
-		if err := op(t.Context(), testRepo, prior()); !errors.Is(err, errReadOnly) {
+	for _, op := range []func(context.Context, string, queue.State, func() error) error{c.Approve, c.Merge, c.Retry, c.Rebase} {
+		if err := op(t.Context(), testRepo, prior(), unexpectedReservation(t)); !errors.Is(err, errReadOnly) {
 			t.Fatalf("anonymous mutation: %v", err)
 		}
 	}
@@ -37,7 +48,7 @@ func TestGuardedOperations(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		prepare func(*fixture)
-		op      func(*Client, context.Context, string, queue.State) error
+		op      func(*Client, context.Context, string, queue.State, func() error) error
 	}{
 		{"approve", (*fixture).needsReview, (*Client).Approve},
 		{"merge", func(*fixture) {}, (*Client).Merge},
@@ -70,11 +81,47 @@ func TestGuardedOperations(t *testing.T) {
 					t.Fatal(s)
 				}
 			}
-			if err := tc.op(c, t.Context(), testRepo, s); err != nil {
+			var events []string
+			traceAuth := func(token source) source {
+				return func(ctx context.Context) (string, error) {
+					events = append(events, "credential")
+					return token(ctx)
+				}
+			}
+			c.installation, c.reviewer = traceAuth(c.installation), traceAuth(c.reviewer)
+			transport := c.http.Transport
+			c.http.Transport = dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				event := "dispatch"
+				if r.Method == http.MethodGet || r.URL.Path == "/graphql" {
+					event = r.Method + " " + r.URL.Path
+				}
+				events = append(events, event)
+				return transport.RoundTrip(r)
+			})
+			if err := tc.op(c, t.Context(), testRepo, s, func() error {
+				events = append(events, "reserve")
+				return nil
+			}); err != nil {
 				t.Fatalf("mutation: %v", err)
 			}
 			if f.writes.Load() != 1 || (f.reviewerRequests.Load() == 1) != (tc.name == "approve") {
 				t.Fatal("incorrect write or reviewer callback count")
+			}
+			// Only the final HTTP dispatch may follow a single reservation.
+			n := len(events)
+			if n < 4 || slices.Index(events, "reserve") != n-2 || !slices.Equal(events[n-4:], []string{"POST /graphql", "credential", "reserve", "dispatch"}) {
+				t.Fatalf("unexpected dispatch order: %v", events)
+			}
+			if err := tc.op(c, t.Context(), testRepo, s, nil); !errors.Is(err, errReservation) || len(events) != n {
+				t.Fatalf("missing reservation reached the API: %v", err)
+			}
+			denied := errors.New("journal unavailable")
+			err = tc.op(c, t.Context(), testRepo, s, func() error {
+				events = append(events, "denied")
+				return denied
+			})
+			if !errors.Is(err, denied) || events[len(events)-1] != "denied" || f.writes.Load() != 1 {
+				t.Fatalf("failed reservation did not stop final HTTP: %v, writes=%d", err, f.writes.Load())
 			}
 		})
 	}
@@ -128,8 +175,8 @@ func TestMutationsDoNotTrustPriorState(t *testing.T) {
 			f := newFixture()
 			tc.change(f)
 			c := f.client(t, true, "build")
-			for _, op := range []func(context.Context, string, queue.State) error{c.Merge, c.Approve, c.Rebase, c.Retry} {
-				if err := op(t.Context(), testRepo, prior()); err == nil || strings.Contains(err.Error(), "private fixture diagnostic") {
+			for _, op := range []func(context.Context, string, queue.State, func() error) error{c.Merge, c.Approve, c.Rebase, c.Retry} {
+				if err := op(t.Context(), testRepo, prior(), unexpectedReservation(t)); err == nil || strings.Contains(err.Error(), "private fixture diagnostic") {
 					t.Fatalf("expected redacted denial, got %v", err)
 				}
 			}
@@ -159,7 +206,7 @@ func TestMergeRequiresEffectiveApprovalAndCleanState(t *testing.T) {
 			f := newFixture()
 			tc.change(f)
 			c := f.client(t, true, "build")
-			if err := c.Merge(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+			if err := c.Merge(t.Context(), testRepo, prior(), unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
 				t.Fatal("merge allowed")
 			}
 		})
@@ -167,7 +214,7 @@ func TestMergeRequiresEffectiveApprovalAndCleanState(t *testing.T) {
 	f := newFixture()
 	c := f.client(t, true, "build")
 	for _, s := range []queue.State{{Number: 7, Head: ancestor, Base: base}, {Number: 7, Head: head, Base: ancestor}} {
-		if err := c.Merge(t.Context(), testRepo, s); err == nil || f.writes.Load() != 0 {
+		if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
 			t.Fatal("allowed changed revision")
 		}
 	}
@@ -177,7 +224,7 @@ func TestUnconfiguredRepoCannotRebase(t *testing.T) {
 	f := newFixture()
 	f.diverged()
 	c := f.client(t, true)
-	if err := c.Rebase(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+	if err := c.Rebase(t.Context(), testRepo, prior(), unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
 		t.Fatal("unconfigured repository allowed a comment write")
 	}
 }
@@ -187,7 +234,7 @@ func TestExistingAutomationReviewIsNotResubmitted(t *testing.T) {
 	f.opinion["body"] = "<!-- dependabot-queue:automated-approval:v1 -->"
 	c := f.client(t, true, "build")
 	s, err := c.Inspect(t.Context(), testRepo, 7)
-	if err != nil || !s.OwnApproval || c.Approve(t.Context(), testRepo, s) == nil || f.writes.Load() != 0 {
+	if err != nil || !s.OwnApproval || c.Approve(t.Context(), testRepo, s, unexpectedReservation(t)) == nil || f.writes.Load() != 0 {
 		t.Fatalf("existing automated vote: %+v, %v", s, err)
 	}
 }
@@ -210,7 +257,7 @@ func TestStrictMasterPolicyIsAMergeGate(t *testing.T) {
 				t.Fatalf("expected approved, strict master: %+v, %v", s, err)
 			}
 			f.graphRepo["ref"].(obj)["branchProtectionRule"] = tc.rule
-			if err := c.Merge(t.Context(), testRepo, s); err == nil || f.writes.Load() != 0 {
+			if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
 				t.Fatal("merge trusted stale master protection")
 			}
 			// Another reviewer approved, so this PR is CLEAN. Posting our own
@@ -220,7 +267,7 @@ func TestStrictMasterPolicyIsAMergeGate(t *testing.T) {
 			if err != nil || s.MergeReady || s.OwnApproval || !s.Eligible || s.CI != "green" {
 				t.Fatalf("expected reviewable but not mergeable: %+v, %v", s, err)
 			}
-			if err := c.Approve(t.Context(), testRepo, s); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 1 {
+			if err := c.Approve(t.Context(), testRepo, s, allowWrite); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 1 {
 				t.Fatalf("review unexpectedly blocked: %v", err)
 			}
 		})
@@ -255,7 +302,11 @@ func TestRebaseRechecksMissingExpectedContext(t *testing.T) {
 			c := f.client(t, true, tc.expected...)
 			s := prior()
 			s.CI = "missing"
-			err := c.Rebase(t.Context(), testRepo, s)
+			beforeWrite := allowWrite
+			if !tc.rebase {
+				beforeWrite = unexpectedReservation(t)
+			}
+			err := c.Rebase(t.Context(), testRepo, s, beforeWrite)
 			if (err == nil) != tc.rebase || (f.writes.Load() == 1) != tc.rebase {
 				t.Fatalf("rebase = %v, writes = %d", err, f.writes.Load())
 			}
@@ -293,7 +344,7 @@ func TestFailedCIWinsOverStaleHead(t *testing.T) {
 			if err != nil || !s.Eligible || s.CI != "failed" || (!s.Behind && !s.Conflict) {
 				t.Fatalf("expected manual intervention: %+v, %v", s, err)
 			}
-			if err := c.Rebase(t.Context(), testRepo, prior()); err == nil || f.writes.Load() != 0 {
+			if err := c.Rebase(t.Context(), testRepo, prior(), unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
 				t.Fatal("tried to rebase despite a genuine CI failure")
 			}
 		})
@@ -373,7 +424,7 @@ func TestRetryRejectsUnprovenInfrastructureFailure(t *testing.T) {
 			tc.change(f)
 			c := f.client(t, true, "build")
 			s, err := c.Inspect(t.Context(), testRepo, 7)
-			if err != nil || s.CI != "failed" || s.RunID != 0 || c.Retry(t.Context(), testRepo, prior()) == nil || f.writes.Load() != 0 {
+			if err != nil || s.CI != "failed" || s.RunID != 0 || c.Retry(t.Context(), testRepo, prior(), unexpectedReservation(t)) == nil || f.writes.Load() != 0 {
 				t.Fatalf("unproven failure: %+v, %v", s, err)
 			}
 		})
@@ -383,7 +434,7 @@ func TestRetryRejectsUnprovenInfrastructureFailure(t *testing.T) {
 	c := f.client(t, true, "build")
 	stale := prior()
 	stale.RunAttempt--
-	if c.Retry(t.Context(), testRepo, stale) == nil || f.writes.Load() != 0 {
+	if c.Retry(t.Context(), testRepo, stale, unexpectedReservation(t)) == nil || f.writes.Load() != 0 {
 		t.Fatal("retried a later run attempt")
 	}
 }

@@ -92,9 +92,13 @@ func New(installation, reviewer func(context.Context) (string, error), reviewerL
 	return c
 }
 
-func (c *Client) request(ctx context.Context, method, path string, auth source, body, out any, want int) (http.Header, error) {
+func (c *Client) request(ctx context.Context, method, path string, auth source, body, out any, want int, beforeWrite func() error) (http.Header, error) {
 	if method != http.MethodGet && (c.installation == nil || auth == nil) {
 		return nil, errReadOnly
+	}
+	// The fixed GraphQL query is a read despite its HTTP verb.
+	if beforeWrite == nil && method != http.MethodGet && !(method == http.MethodPost && path == "/graphql") {
+		return nil, errReservation
 	}
 	var payload io.Reader
 	if body != nil {
@@ -119,6 +123,14 @@ func (c *Client) request(ctx context.Context, method, path string, auth source, 
 			return nil, errors.New("GitHub credential unavailable")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if beforeWrite != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := beforeWrite(); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -156,7 +168,7 @@ func (c *Client) reader(ctx context.Context, repo string) (reader, error) {
 }
 
 func (r reader) get(path string, out any) (http.Header, error) {
-	return r.request(r.ctx, http.MethodGet, "/repos/"+r.repo+path, r.installation, nil, out, http.StatusOK)
+	return r.request(r.ctx, http.MethodGet, "/repos/"+r.repo+path, r.installation, nil, out, http.StatusOK, nil)
 }
 
 // Links are completeness hints, never request targets. GitHub also emits
