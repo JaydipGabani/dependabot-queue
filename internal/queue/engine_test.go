@@ -75,7 +75,10 @@ func (f *fakeHub) Inspect(_ context.Context, repo string, n int) (State, error) 
 	return s, nil
 }
 
-func (f *fakeHub) send(ctx context.Context, repo string, s State, a action) error {
+func (f *fakeHub) send(ctx context.Context, repo string, s State, a action, beforeWrite func() error) error {
+	if err := beforeWrite(); err != nil {
+		return err
+	}
 	c := call{repo, a, s}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
@@ -86,17 +89,17 @@ func (f *fakeHub) send(ctx context.Context, repo string, s State, a action) erro
 	return nil
 }
 
-func (f *fakeHub) Rebase(ctx context.Context, r string, s State) error {
-	return f.send(ctx, r, s, rebase)
+func (f *fakeHub) Rebase(ctx context.Context, r string, s State, beforeWrite func() error) error {
+	return f.send(ctx, r, s, rebase, beforeWrite)
 }
-func (f *fakeHub) Retry(ctx context.Context, r string, s State) error {
-	return f.send(ctx, r, s, retry)
+func (f *fakeHub) Retry(ctx context.Context, r string, s State, beforeWrite func() error) error {
+	return f.send(ctx, r, s, retry, beforeWrite)
 }
-func (f *fakeHub) Approve(ctx context.Context, r string, s State) error {
-	return f.send(ctx, r, s, approve)
+func (f *fakeHub) Approve(ctx context.Context, r string, s State, beforeWrite func() error) error {
+	return f.send(ctx, r, s, approve, beforeWrite)
 }
-func (f *fakeHub) Merge(ctx context.Context, r string, s State) error {
-	return f.send(ctx, r, s, merge)
+func (f *fakeHub) Merge(ctx context.Context, r string, s State, beforeWrite func() error) error {
+	return f.send(ctx, r, s, merge, beforeWrite)
 }
 
 func (f *fakeHub) writes(repo string) []call {
@@ -146,6 +149,64 @@ func pass(t *testing.T, e *Engine) {
 func all(repo string) map[string]map[int]bool { return map[string]map[int]bool{repo: {0: true}} }
 
 func stateDir(t *testing.T) string { return filepath.Join(t.TempDir(), "state") }
+
+type mergeAdapter struct {
+	*fakeHub
+	merge func(func() error) error
+}
+
+func (a mergeAdapter) Merge(_ context.Context, _ string, _ State, beforeWrite func() error) error {
+	return a.merge(beforeWrite)
+}
+
+func TestReservationContractFailsClosed(t *testing.T) {
+	for _, fault := range []string{"missing", "repeated", "late after preflight error"} {
+		t.Run(fault, func(t *testing.T) {
+			dir, hub, r := stateDir(t), newHub(), Repositories[0]
+			hub.add(r, 1, ready(1))
+			var attempts int
+			var late func() error
+			api := mergeAdapter{hub, func(beforeWrite func() error) error {
+				attempts++
+				switch fault {
+				case "repeated":
+					if err := beforeWrite(); err != nil {
+						return err
+					}
+					if err := beforeWrite(); err == nil {
+						t.Error("granted two reservations")
+					}
+				case "late after preflight error":
+					late = beforeWrite
+					return errors.New("preflight failed")
+				}
+				return nil // deliberately report success without a valid dispatch
+			}}
+			e := openTestEngine(t, dir, api, "merge", all(r))
+			if err := e.Pass(t.Context()); err == nil {
+				t.Fatal("invalid acknowledgement accepted")
+			}
+			if late != nil && late() == nil {
+				t.Fatal("a retained callback granted a reservation")
+			}
+			if err := e.Pass(t.Context()); err == nil || attempts != 1 {
+				t.Fatalf("broken adapter was not stopped: %v, attempts=%d", err, attempts)
+			}
+			if err := e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := openTestEngine(t, dir, hub, "merge", all(r))
+			writes := reopened.store.repos[r].PRs[1].Writes
+			if fault == "repeated" {
+				if len(writes) != 1 || writes[0].Confirmed {
+					t.Fatalf("expected one durable unconfirmed intent: %+v", writes)
+				}
+			} else if len(writes) != 0 {
+				t.Fatalf("created an intent outside dispatch: %+v", writes)
+			}
+		})
+	}
+}
 
 func TestPilotAndModeValidation(t *testing.T) {
 	r := Repositories[0]

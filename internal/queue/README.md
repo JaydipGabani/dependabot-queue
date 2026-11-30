@@ -52,9 +52,13 @@ errors. A successful local reservation does not make a GitHub call atomic.
   do **not** coordinate. Observe needs neither a writable mount nor a lock.
 - Each repository has one versioned, checksummed **0600** JSON journal. A
   **0600** `.queue-initialized` marker distinguishes a partial journal set
-  from first startup. An intent is synced **before** dispatch, its
-  acknowledgement **after** success. A timeout, lost response or crash between
-  the two leaves `confirmed: false` and permanently quarantines **that PR**
+  from first startup. After fresh policy checks, credential acquisition and
+  request construction, each reservation verifies the marker and all four
+  journal hashes under the same lock used to persist the intent. The intent
+  is synced immediately **before** HTTP dispatch, its acknowledgement **after**
+  success. A preflight failure consumes no retry and leaves the PR eligible
+  for fresh inspection. A timeout, lost response or crash between intent and ACK
+  leaves `confirmed: false` and permanently quarantines **that PR**
   across modes, restarts and new heads. Other PRs continue. This trades
   automatic recovery for not posting the same write twice.
 - For an unconfirmed write, compare the journal's PR, action, head/base and
@@ -63,8 +67,9 @@ errors. A successful local reservation does not make a GitHub call atomic.
   Do not delete a journal to unstick a PR.
 - Damaged, missing, mismatched, unexpectedly changed or nonprivate state
   prevents startup or latches **all** further write reservations off in that
-  process. Already-dispatched calls cannot be recalled. Stop the writer, fix
-  the storage issue, reconcile GitHub against the durable journals, and
+  process. An adapter that reuses a reservation callback or reports success
+  without reserving also stops the writer. Already-dispatched calls cannot be
+  recalled. Stop the writer, fix the cause, reconcile GitHub against the journals, and
   restart (or use `observe` while investigating). Do not edit a live PVC.
 - No journal history is pruned: PR numbers can reappear and retry budgets are
   lifetime limits. Each encoded journal is capped at 16 MiB; reaching the

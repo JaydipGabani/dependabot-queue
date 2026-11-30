@@ -35,8 +35,12 @@ type State struct {
 type GitHub interface {
 	List(context.Context, string) ([]Candidate, error)
 	Inspect(context.Context, string, int) (State, error)
-	Rebase(context.Context, string, State) error
-	Retry(context.Context, string, State) error
-	Approve(context.Context, string, State) error
-	Merge(context.Context, string, State) error
+	// Mutations finish all validation, credential acquisition and request
+	// construction first. Then call the non-nil beforeWrite synchronously,
+	// exactly once, immediately before dispatch. On error, do not dispatch.
+	// Errors before reservation are retryable; errors after it are ambiguous.
+	Rebase(ctx context.Context, repo string, prior State, beforeWrite func() error) error
+	Retry(ctx context.Context, repo string, prior State, beforeWrite func() error) error
+	Approve(ctx context.Context, repo string, prior State, beforeWrite func() error) error
+	Merge(ctx context.Context, repo string, prior State, beforeWrite func() error) error
 }

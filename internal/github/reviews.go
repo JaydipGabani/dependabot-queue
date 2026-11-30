@@ -83,7 +83,7 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	payload := map[string]any{"query": decisionQuery, "variables": map[string]any{
 		"owner": owner, "repo": name, "number": p.Number, "login": r.reviewerLogin, "withReview": withReview,
 	}}
-	if _, err := r.request(r.ctx, http.MethodPost, "/graphql", r.installation, payload, &resp, http.StatusOK); err != nil {
+	if _, err := r.request(r.ctx, http.MethodPost, "/graphql", r.installation, payload, &resp, http.StatusOK, nil); err != nil {
 		return err
 	}
 	repo := resp.Data.Repository

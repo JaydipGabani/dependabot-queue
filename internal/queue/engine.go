@@ -216,12 +216,13 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 		case wait:
 			return errors.Join(errs...)
 		}
-		if err := e.issue(ctx, repo, s, d.kind, now); err != nil {
+		if err := e.issue(ctx, repo, s, d.kind); err != nil {
 			errs = append(errs, err)
 			if err := e.store.health(); err != nil {
 				break
 			}
-			// Unknown outcome quarantines this PR, not its entire repository.
+			// A preflight failure can be re-inspected; an unknown outcome
+			// quarantines this PR, not its entire repository.
 			continue
 		}
 		if d.kind == merge || (d.kind == approve && e.mode == "approve") {
@@ -233,13 +234,13 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 	return errors.Join(errs...)
 }
 
-func (e *Engine) issue(ctx context.Context, repo string, s State, kind action, now time.Time) error {
+func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) error {
 	allowed := e.pilot[repo]
 	if s.Number <= 0 || (!allowed[0] && !allowed[s.Number]) ||
 		(e.mode != "merge" && !(e.mode == "approve" && kind == approve)) {
 		return errors.New("queue: write outside configured mode or pilot")
 	}
-	var send func(context.Context, string, State) error
+	var send func(context.Context, string, State, func() error) error
 	switch kind {
 	case approve:
 		send = e.api.Approve
@@ -255,16 +256,42 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, kind action, n
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r := record{Action: kind, Head: s.Head, Base: s.Base, At: now}
-	if kind == retry {
-		r.RunID, r.Attempt = s.RunID, s.RunAttempt
+	var mu sync.Mutex
+	canReserve := true
+	var reserved bool
+	var reserveErr error
+	err := send(ctx, repo, s, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !canReserve {
+			reserveErr = e.store.disable(errors.New("adapter repeated or retained a write reservation"))
+			return reserveErr
+		}
+		canReserve = false
+		if reserveErr = ctx.Err(); reserveErr != nil {
+			return reserveErr
+		}
+		r := record{Action: kind, Head: s.Head, Base: s.Base, At: e.now().UTC()}
+		if kind == retry {
+			r.RunID, r.Attempt = s.RunID, s.RunAttempt
+		}
+		reserveErr = e.store.reserve(repo, s.Number, r)
+		reserved = reserveErr == nil
+		return reserveErr
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	canReserve = false
+	if err == nil && !reserved {
+		return e.store.disable(errors.Join(errors.New("adapter reported success without a write reservation"), reserveErr))
 	}
-	if err := e.store.reserve(repo, s.Number, r); err != nil {
-		return err
+	if reserveErr != nil {
+		err = reserveErr // Never acknowledge a rejected or repeated callback.
 	}
-	// The intent is now durable. Even a timeout or crash before send is
-	// ambiguous to the next process, so only an acknowledged write clears it.
-	if err := send(ctx, repo, s); err != nil {
+	if err != nil {
+		if !reserved {
+			return fmt.Errorf("%s %s#%d: not dispatched: %w", kind, repo, s.Number, err)
+		}
 		return fmt.Errorf("%s %s#%d: outcome unknown; manual reconciliation required: %w", kind, repo, s.Number, err)
 	}
 	return e.store.confirm(repo, s.Number)
