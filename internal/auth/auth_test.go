@@ -179,23 +179,36 @@ func TestInstallationGrantAndKeyRotation(t *testing.T) {
 				for _, name := range body.Repositories {
 					rr = append(rr, map[string]string{"full_name": "open-policy-agent/" + name})
 				}
-				exp := now.Add(time.Hour)
-				selection := "selected"
+				grant := map[string]any{"token": synthetic("ghs_", "issued"), "expires_at": now.Add(time.Hour),
+					"repositories": rr, "permissions": perms, "repository_selection": "selected"}
 				switch poison {
 				case "owner":
 					rr[0]["full_name"] = "unrelated/gatekeeper"
 				case "duplicate":
 					rr[0] = rr[1]
+				case "empty-list":
+					grant["repositories"] = rr[:0]
+				case "null-list":
+					grant["repositories"] = nil
+				case "malformed-list":
+					grant["repositories"] = "not a repository list"
 				case "permission":
 					perms["administration"] = "write"
+				case "missing-permissions":
+					delete(grant, "repositories")
+					delete(grant, "permissions")
+				case "wrong-token":
+					delete(grant, "repositories")
+					grant["token"] = synthetic("ghu_", "not-installation")
 				case "lifetime":
-					exp = now.Add(24 * time.Hour)
+					grant["expires_at"] = now.Add(24 * time.Hour)
 				case "selection":
-					selection = "all"
+					grant["repository_selection"] = "all"
+				case "null-selection":
+					grant["repository_selection"] = nil
 				}
 				w.WriteHeader(http.StatusCreated)
-				json.NewEncoder(w).Encode(map[string]any{"token": synthetic("ghs_", "issued"), "expires_at": exp,
-					"repositories": rr, "permissions": perms, "repository_selection": selection})
+				json.NewEncoder(w).Encode(grant)
 			})
 			c.now = func() time.Time { return now }
 			i, r, _, err := c.providers(mode, path)
@@ -214,7 +227,8 @@ func TestInstallationGrantAndKeyRotation(t *testing.T) {
 			// serve the old token on malformed/broader exchange responses.
 			now = now.Add(55 * time.Minute)
 			pub = putKey(t, cfg.PrivateKeyFile, true)
-			for _, poison = range []string{"owner", "duplicate", "permission", "lifetime", "selection"} {
+			for _, poison = range []string{"owner", "duplicate", "empty-list", "null-list", "malformed-list", "permission",
+				"missing-permissions", "wrong-token", "lifetime", "selection", "null-selection"} {
 				if tok, err := i(t.Context()); err == nil || tok != "" {
 					t.Fatal("accepted unsafe scope/TTL or served stale token")
 				}

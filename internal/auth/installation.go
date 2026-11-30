@@ -14,8 +14,11 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"strconv"
 	"time"
 )
+
+const installationOwner = "open-policy-agent"
 
 func readKey(path string) (*rsa.PrivateKey, error) {
 	b, err := readFile(path)
@@ -69,6 +72,35 @@ type installSource struct {
 	cached access
 }
 
+func (s *installSource) installationID(ctx context.Context, jwt string) (string, error) {
+	if s.cfg.InstallationID != "" {
+		return string(s.cfg.InstallationID), nil
+	}
+	var inst struct {
+		ID                  int64
+		AppID               int64 `json:"app_id"`
+		Account             struct{ Login, Type string }
+		TargetType          string          `json:"target_type"`
+		RepositorySelection string          `json:"repository_selection"`
+		SuspendedAt         json.RawMessage `json:"suspended_at"`
+		SuspendedBy         *struct{}       `json:"suspended_by"`
+	}
+	const endpoint = githubAPI + "/repos/" + installationOwner + "/gatekeeper/installation"
+	if err := s.c.call(ctx, "discover installation", http.MethodGet, endpoint, jwt, "", nil, http.StatusOK, &inst); err != nil {
+		return "", err
+	}
+	if inst.ID <= 0 || strconv.FormatInt(inst.AppID, 10) != s.cfg.AppID ||
+		inst.Account.Login != installationOwner || inst.Account.Type != "Organization" || inst.TargetType != "Organization" ||
+		inst.RepositorySelection != "selected" || string(inst.SuspendedAt) != "null" || inst.SuspendedBy != nil {
+		return "", errors.New("installation is not an active selected-repository grant for the expected app and organization")
+	}
+	return strconv.FormatInt(inst.ID, 10), nil
+}
+
+func usableInstallationExpiry(expiry, now time.Time) bool {
+	return expiry.After(now.Add(5*time.Minute)) && !expiry.After(now.Add(time.Hour+time.Minute))
+}
+
 func (s *installSource) token(ctx context.Context) (string, error) {
 	select {
 	case s.gate <- struct{}{}:
@@ -80,11 +112,15 @@ func (s *installSource) token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	now := s.c.now()
-	if s.cached.ExpiresAt.After(now.Add(5*time.Minute)) && !s.cached.ExpiresAt.After(now.Add(time.Hour+time.Minute)) {
+	if usableInstallationExpiry(s.cached.ExpiresAt, now) {
 		return s.cached.Token, nil
 	}
 	s.cached = access{}
 	jwt, err := appJWT(s.cfg.PrivateKeyFile, s.cfg.AppID, now)
+	if err != nil {
+		return "", err
+	}
+	id, err := s.installationID(ctx, jwt)
 	if err != nil {
 		return "", err
 	}
@@ -104,41 +140,74 @@ func (s *installSource) token(ctx context.Context) (string, error) {
 		return "", errors.New("cannot encode installation grant")
 	}
 	var res struct {
-		Token               string
-		ExpiresAt           time.Time         `json:"expires_at"`
+		access
 		Permissions         map[string]string `json:"permissions"`
-		RepositorySelection string            `json:"repository_selection"`
-		Repositories        []struct {
-			FullName string `json:"full_name"`
-		}
+		RepositorySelection optionalString    `json:"repository_selection"`
+		Repositories        json.RawMessage   `json:"repositories"`
 	}
-	err = s.c.call(ctx, "mint installation token", http.MethodPost, githubAPI+"/app/installations/"+s.cfg.InstallationID+"/access_tokens",
+	err = s.c.call(ctx, "mint installation token", http.MethodPost, githubAPI+"/app/installations/"+id+"/access_tokens",
 		jwt, "application/json", body, http.StatusCreated, &res)
 	if err != nil {
 		return "", err
 	}
-	now = s.c.now()
-	if !tokenKind(res.Token, "ghs_") || !res.ExpiresAt.After(now.Add(5*time.Minute)) || res.ExpiresAt.After(now.Add(time.Hour+time.Minute)) {
+	if !tokenKind(res.Token, "ghs_") || !usableInstallationExpiry(res.ExpiresAt, s.c.now()) {
 		return "", errors.New("invalid installation token or expiry")
 	}
 	// Metadata read is always granted by GitHub and may be explicit.
 	if res.Permissions["metadata"] == "read" {
 		delete(res.Permissions, "metadata")
 	}
-	if !maps.Equal(res.Permissions, perms) || len(res.Repositories) != len(repos) ||
-		(res.RepositorySelection != "" && res.RepositorySelection != "selected") {
+	if !maps.Equal(res.Permissions, perms) || (res.RepositorySelection != "" && res.RepositorySelection != "selected") {
 		return "", errors.New("unexpected installation token scope")
 	}
-	want := make(map[string]bool, len(repos))
-	for _, name := range repos {
-		want["open-policy-agent/"+name] = true
+	if err := s.c.verifyRepositories(ctx, res.Token, res.Repositories, repos); err != nil {
+		return "", err
 	}
-	for _, repo := range res.Repositories {
+	if !usableInstallationExpiry(res.ExpiresAt, s.c.now()) {
+		return "", errors.New("installation token expired during verification")
+	}
+	s.cached = res.access
+	return s.cached.Token, nil
+}
+
+func (c client) verifyRepositories(ctx context.Context, token string, inline json.RawMessage, names []string) error {
+	type repository struct {
+		FullName string `json:"full_name"`
+	}
+	var repos []repository
+	if inline != nil {
+		if err := json.Unmarshal(inline, &repos); err != nil {
+			return errors.New("invalid installation token repositories")
+		}
+	} else {
+		// The mint schema makes repositories optional. Verify the granted token,
+		// not the installation's potential access or the names we requested.
+		var page struct {
+			TotalCount   int `json:"total_count"`
+			Repositories []repository
+		}
+		const endpoint = githubAPI + "/installation/repositories?per_page=5"
+		hasLinks, err := c.callPage(ctx, "verify installation repositories", http.MethodGet, endpoint, token, "", nil, http.StatusOK, &page)
+		if err != nil {
+			return err
+		}
+		if page.TotalCount != len(names) || hasLinks {
+			return errors.New("unexpected installation repository count or pagination")
+		}
+		repos = page.Repositories
+	}
+	if len(repos) != len(names) {
+		return errors.New("unexpected installation repository count")
+	}
+	want := make(map[string]bool, len(names))
+	for _, name := range names {
+		want[installationOwner+"/"+name] = true
+	}
+	for _, repo := range repos {
 		if !want[repo.FullName] {
-			return "", errors.New("unexpected installation repository or owner")
+			return errors.New("unexpected installation repository or owner")
 		}
 		delete(want, repo.FullName)
 	}
-	s.cached = access{Token: res.Token, ExpiresAt: res.ExpiresAt}
-	return s.cached.Token, nil
+	return nil
 }

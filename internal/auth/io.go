@@ -108,6 +108,12 @@ func (e *statusError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.op, e
 // Only pass fixed operation labels and endpoints constructed from trusted hosts.
 // Never propagate redirect URLs, response bodies, transport errors or headers.
 func (c client) call(ctx context.Context, op, method, endpoint, bearer, contentType string, body []byte, want int, out any) error {
+	_, err := c.callPage(ctx, op, method, endpoint, bearer, contentType, body, want, out)
+	return err
+}
+
+// Report only the presence of a Link header, never its URLs.
+func (c client) callPage(ctx context.Context, op, method, endpoint, bearer, contentType string, body []byte, want int, out any) (hasLinks bool, err error) {
 	var input io.Reader
 	if body != nil {
 		// In particular the one-use OAuth refresh POST must not be replayable.
@@ -115,7 +121,7 @@ func (c client) call(ctx context.Context, op, method, endpoint, bearer, contentT
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, input)
 	if err != nil {
-		return fmt.Errorf("%s: cannot construct request", op)
+		return false, fmt.Errorf("%s: cannot construct request", op)
 	}
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Accept", "application/json")
@@ -132,19 +138,19 @@ func (c client) call(ctx context.Context, op, method, endpoint, bearer, contentT
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
-		return fmt.Errorf("%s: transport failed", op)
+		return false, fmt.Errorf("%s: transport failed", op)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != want {
-		return &statusError{op: op, code: resp.StatusCode}
+		return false, &statusError{op: op, code: resp.StatusCode}
 	}
 	if out != nil {
 		b, err := readLimited(resp.Body, maxResponse)
 		if err != nil || json.Unmarshal(b, out) != nil {
-			return fmt.Errorf("%s: invalid response", op)
+			return false, fmt.Errorf("%s: invalid response", op)
 		}
 	}
-	return nil
+	return len(resp.Header.Values("Link")) != 0, nil
 }

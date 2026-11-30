@@ -4,6 +4,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -19,11 +20,23 @@ const (
 )
 
 type config struct {
-	AppID             string `json:"app_id"`
-	InstallationID    string `json:"installation_id"`
-	PrivateKeyFile    string `json:"private_key_file"`
-	ReviewerLogin     string `json:"reviewer_login"`
-	ReviewerTokenFile string `json:"reviewer_token_file"`
+	AppID             string         `json:"app_id"`
+	InstallationID    optionalString `json:"installation_id,omitempty"`
+	PrivateKeyFile    string         `json:"private_key_file"`
+	ReviewerLogin     string         `json:"reviewer_login"`
+	ReviewerTokenFile string         `json:"reviewer_token_file"`
+}
+
+// Only omission selects the default. Neither null nor an empty string does.
+type optionalString string
+
+func (s *optionalString) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil || value == "" {
+		return errors.New("expected a nonempty string")
+	}
+	*s = optionalString(value)
+	return nil
 }
 
 // FromEnv reads only QUEUE_AUTH_CONFIG, a path to a non-secret config file.
@@ -47,8 +60,8 @@ func (c client) providers(mode, path string) (func(context.Context) (string, err
 	if err := readJSONFile(path, &cfg); err != nil {
 		return nil, nil, "", errors.New("cannot load QUEUE_AUTH_CONFIG; require an absolute path to a valid config")
 	}
-	if !positiveID(cfg.AppID) || !positiveID(cfg.InstallationID) || !filepath.IsAbs(cfg.PrivateKeyFile) {
-		return nil, nil, "", errors.New("require numeric app_id, installation_id and an absolute private_key_file")
+	if !positiveID(cfg.AppID) || (cfg.InstallationID != "" && !positiveID(string(cfg.InstallationID))) || !filepath.IsAbs(cfg.PrivateKeyFile) {
+		return nil, nil, "", errors.New("require positive decimal app_id, absolute private_key_file and positive decimal installation_id if set")
 	}
 	if _, err := readKey(cfg.PrivateKeyFile); err != nil {
 		return nil, nil, "", err
