@@ -69,6 +69,29 @@ The included NetworkPolicy assumes cluster DNS via `kube-system/kube-dns` and pu
 egress, and excludes private/link-local/metadata destinations. Adapt DNS or approved egress
 for your cluster. Use an egress firewall if you need domain-level restrictions.
 
+### Authenticated observation (no GitHub writes)
+
+Use the [authentication guide](docs/authentication.md) to grant the reader identity
+access to the named Key Vault secret. Set `READER_CLIENT_ID`, `TENANT_ID`, `VAULT_NAME`
+and `APP_ID` to the public identifiers; none of them is a credential. Render the
+following **only** for the selected cluster. The CSI mount is read-only and no
+Kubernetes Secret or reviewer credential is created.
+
+```sh
+envsubst '${READER_CLIENT_ID} ${TENANT_ID} ${VAULT_NAME} ${APP_ID}' \
+  < deploy/reader.yaml.tmpl | kubectl --context "$CONTEXT" apply -f -
+kubectl patch --local --type=strategic -f deploy/observer.yaml \
+  --patch-file deploy/authenticated-observer.patch.yaml -o yaml |
+  kubectl set image --local -f - worker="$IMAGE" -o yaml |
+  kubectl --context "$CONTEXT" apply -f -
+kubectl --context "$CONTEXT" -n dependabot-queue rollout status deployment/observer
+kubectl --context "$CONTEXT" -n dependabot-queue logs deployment/observer
+```
+
+Verify `authenticated:true`, `mode:observe` and completed polls before proceeding.
+Reapply the anonymous manifest above to roll back. Never print mounted files or
+turn on HTTP tracing to troubleshoot authentication.
+
 ### Moving from observe to writes
 
 1. Follow [GitHub authentication and Azure Key Vault setup](docs/authentication.md). Install on

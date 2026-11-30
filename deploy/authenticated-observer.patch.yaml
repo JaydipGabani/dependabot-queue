@@ -1,0 +1,34 @@
+spec:
+  template:
+    metadata:
+      labels:
+        azure.workload.identity/use: "true"
+      annotations:
+        azure.workload.identity/skip-containers: worker
+    spec:
+      serviceAccountName: worker
+      securityContext:
+        fsGroup: 65532
+      containers:
+        - name: worker
+          args: ["--mode=observe", "--interval=1m"]
+          env:
+            - name: QUEUE_AUTH_CONFIG
+              value: /etc/dependabot-queue/auth.json
+          volumeMounts:
+            - name: auth-config
+              mountPath: /etc/dependabot-queue
+              readOnly: true
+            - name: signing-key
+              mountPath: /mnt/secrets-store
+              readOnly: true
+      volumes:
+        - name: auth-config
+          configMap:
+            name: observer-auth
+        - name: signing-key
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: worker-signing-key

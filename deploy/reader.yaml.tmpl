@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker
+  namespace: dependabot-queue
+  annotations:
+    azure.workload.identity/client-id: "${READER_CLIENT_ID}"
+automountServiceAccountToken: false
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: worker-signing-key
+  namespace: dependabot-queue
+spec:
+  provider: azure
+  parameters:
+    clientID: "${READER_CLIENT_ID}"
+    tenantId: "${TENANT_ID}"
+    keyvaultName: "${VAULT_NAME}"
+    objects: |
+      array:
+        - |
+          objectName: worker-app-key
+          objectType: secret
+          filePermission: "0440"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: observer-auth
+  namespace: dependabot-queue
+data:
+  auth.json: |
+    {"app_id":"${APP_ID}","private_key_file":"/mnt/secrets-store/worker-app-key"}
