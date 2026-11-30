@@ -79,7 +79,15 @@ The Linux `rotate` command is a separate **one-shot** job for AKS Workload Ident
 
    Suspension does **not** stop an existing Job: wait for every Job and its pods to finish. Do not kill an in-progress refresh. Keep GitOps/controllers from resuming the schedule, and prohibit manual Jobs, other vault writers and simultaneous recovery during enrollment. Use `observe` or suspend the worker during recovery.
 
-4. **Enroll from your own private, unrecorded Linux TTY** (not an agent, CI, a pipeline, remote support session or shared terminal). Use trusted local `python3`, `az` and `kubectl`, and already-authenticated operator CLI configurations. In addition to the OPA installation, this step needs the maintainer's authorization of the app. All flags below are **public identifiers**:
+4. **Enroll from your own private, unrecorded Linux TTY** (not an agent, CI, a pipeline, remote support session or shared terminal). Use trusted local tools and an already-authenticated Azure CLI. For an AKS subscription administrator, use the [one-command wrapper](../scripts/enroll-aks.sh):
+
+   ```sh
+   bash scripts/enroll-aks.sh "$subscription" "$resource_group" "$cluster" "$vault" "$app_client_id" "$reviewer"
+   ```
+
+   This requires Bash, `python3`, `jq`, `az`, `kubectl`, and `kubelogin`. It uses a private temporary kubeconfig rather than switching contexts, checks that the rotator is suspended, and offers a temporary Secrets Officer grant on **only** `reviewer-rotation`. This grants read/delete as well as set on that single secret. It never grants access to the signing key, never removes an existing assignment, and verifies removal of its own assignment on exit. On an untrappable interruption, reconcile the specific assignment ID printed before the grant. It does not resume a rotator or start a PR review.
+
+   If you already have the narrower required permissions and a trusted kubeconfig, use the helper directly. All flags below are **public identifiers**:
 
    ```sh
    python3 -I scripts/enroll.py --client-id "$app_client_id" --reviewer-login "$reviewer" \
