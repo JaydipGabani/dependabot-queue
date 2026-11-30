@@ -95,5 +95,5 @@ if [[ $existing == 0 ]]; then
         sleep 8
     done
 fi
-python3 -I "$script_dir/enroll.py" --client-id "$app" --reviewer-login "$reviewer" \
+python3 -I "$script_dir/enroll.py" --subscription "$sub_id" --client-id "$app" --reviewer-login "$reviewer" \
     --vault "$vault" --context "$context" --namespace dependabot-queue

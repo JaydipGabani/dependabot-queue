@@ -131,6 +131,7 @@ func (s *installSource) token(ctx context.Context) (string, error) {
 		"contents": "read", "pull_requests": "read", "checks": "read", "actions": "read", "statuses": "read",
 	}
 	if s.mode == "merge" {
+		perms["administration"] = "read" // confirm strict base-branch protection on the current ref
 		perms["actions"] = "write"       // rerun failed jobs
 		perms["pull_requests"] = "write" // @dependabot rebase PR comment; no Issues grant
 		perms["contents"] = "write"      // squash merge

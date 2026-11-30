@@ -155,6 +155,7 @@ func TestInstallationGrantAndKeyRotation(t *testing.T) {
 			want := map[string]string{"contents": "read", "pull_requests": "read", "checks": "read", "actions": "read", "statuses": "read"}
 			if mode == "merge" {
 				want["contents"], want["pull_requests"], want["actions"] = "write", "write", "write"
+				want["administration"] = "read"
 			}
 			repos := []string{"gatekeeper", "gatekeeper-library", "cert-controller", "frameworks"}
 			n := 0

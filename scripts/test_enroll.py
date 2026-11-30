@@ -16,7 +16,7 @@ import enroll as e
 
 
 def settings(replace=False):
-    return SimpleNamespace(client_id="public-fixture", reviewer_login="Reviewer", vault="fixture-vault",
+    return SimpleNamespace(client_id="public-fixture", reviewer_login="Reviewer", vault="fixture-vault", subscription="chosen-sub",
                            context="fixture-cluster", namespace="fixture-namespace", replace_existing=replace)
 
 
@@ -108,7 +108,7 @@ class Tests(unittest.TestCase):
         args = json.dumps(cli.argv)
         for private in [gh.d["user_code"], gh.d["device_code"], gh.g["access_token"], gh.g["refresh_token"]]:
             self.assertNotIn(private, args)
-        self.assertIn(["az", "keyvault", "secret", "set", "--vault-name", "fixture-vault", "--name", "reviewer-rotation",
+        self.assertIn(["az", "keyvault", "secret", "set", "--subscription", "chosen-sub", "--vault-name", "fixture-vault", "--name", "reviewer-rotation",
                        "--file", "/dev/stdin", "--encoding", "utf-8", "--output", "none", "--only-show-errors"], cli.argv)
 
     def test_untrusted_codes_tokens_and_identity_fail_closed(self):
@@ -154,6 +154,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(cli.argv), 1)
         self.assertIn("list-versions", cli.argv[0])
         self.assertIn("reviewer-rotation", cli.argv[0])
+        self.assertIn("--subscription", cli.argv[0])
+        self.assertIn("chosen-sub", cli.argv[0])
 
     def test_only_explicit_secret_not_found_means_uninitialized(self):
         argv = ["az", "keyvault", "secret", "list-versions", "--name", "reviewer-rotation"]
@@ -246,7 +248,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(digest.strip().decode(), hashlib.sha256(payload).hexdigest())
 
     def test_cli_cannot_start_in_pipeline(self):
-        cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("enroll.py")), "--client-id", "fixture",
+        cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("enroll.py")), "--subscription", "chosen-sub", "--client-id", "fixture",
                "--vault", "fixture-vault", "--context", "test", "--namespace", "test", "--reviewer-login", "Reviewer"]
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, env={"PATH": ""})
         self.assertNotEqual(p.returncode, 0)
@@ -254,7 +256,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(p.stdout, b"")
 
     def test_ci_cannot_qualify_by_allocating_a_pty(self):
-        argv = ["enroll", "--client-id", "fixture", "--vault", "test-vault", "--context", "cluster",
+        argv = ["enroll", "--subscription", "chosen-sub", "--client-id", "fixture", "--vault", "test-vault", "--context", "cluster",
                 "--namespace", "queue", "--reviewer-login", "Reviewer"]
         with patch.object(sys, "argv", argv), patch.dict(os.environ, {"CI": "true"}, clear=True), \
              patch.object(os, "isatty", return_value=True), self.assertRaisesRegex(e.Stop, "private local Linux TTY"):

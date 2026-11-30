@@ -126,7 +126,8 @@ class Target:
     def __init__(self, args, execute=run):
         self.k = ["kubectl", "--context", args.context, "--namespace", args.namespace, "--request-timeout=20s"]
         self.az = ["az", "keyvault", "secret"]
-        self.vault = ["--vault-name", args.vault]
+        self.subscription = ["--subscription", args.subscription]
+        self.vault = self.subscription + ["--vault-name", args.vault]
         self.secret_prefix = "https://" + args.vault + ".vault.azure.net/secrets/"
         self.execute = execute
 
@@ -158,7 +159,7 @@ class Target:
             check(b"Complete=True" in conditions or b"Failed=True" in conditions, "Wait for every Job to terminate.")
         pods = self.execute(self.k + ["get", "pods", "-l", "job-name", "-o", prefix + r'{.status.phase}{"\n"}{end}'])
         check(all(line.partition(b":")[2] in (b"Succeeded", b"Failed") for line in pods.splitlines()), "Wait for all Job pods to exit.")
-        cloud = self.execute(["az", "cloud", "show", "--query", "[name,suffixes.keyvaultDns]", "-o", "json"])
+        cloud = self.execute(["az", "cloud", "show"] + self.subscription + ["--query", "[name,suffixes.keyvaultDns]", "-o", "json"])
         check(json.loads(cloud) == ["AzureCloud", ".vault.azure.net"], "Expected public Azure Key Vault.")
 
     def versions(self):
@@ -202,11 +203,11 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     p = Parser(description="Enroll the maintainer only from a private, unrecorded local Linux terminal.")
-    for flag in ("client-id", "reviewer-login", "vault", "context", "namespace"):
+    for flag in ("client-id", "reviewer-login", "subscription", "vault", "context", "namespace"):
         p.add_argument("--" + flag, required=True)
     p.add_argument("--replace-existing", action="store_true", help="explicit recovery of an existing grant, not routine rotation")
     args = p.parse_args()
-    check(matches(args.client_id, r"[A-Za-z0-9._-]{1,100}") and matches(args.reviewer_login, r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+    check(matches(args.subscription, r"[A-Za-z0-9][A-Za-z0-9._ -]{0,100}") and matches(args.client_id, r"[A-Za-z0-9._-]{1,100}") and matches(args.reviewer_login, r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
           and matches(args.vault, r"[a-z][a-z0-9-]{1,22}[a-z0-9]") and "--" not in args.vault
           and matches(args.context, r"[A-Za-z0-9][A-Za-z0-9._/@:-]{0,252}")
           and matches(args.namespace, r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"), "Invalid public identifier.")

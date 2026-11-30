@@ -120,6 +120,8 @@ turn on HTTP tracing to troubleshoot authentication.
 Do not enable writes against a base without strict up-to-date status checks. GitHub binds its
 merge request to the **head** SHA, not a client-provided base SHA. If a merge queue, another
 reviewer or manual resolution is required, leave the PR for the repository's normal process.
+Full merge mode additionally requires repository **Administration: read** to inspect the strict
+protection rule. Neither observation nor the approval-only pilot needs that grant.
 
 The [rotator template](deploy/rotator.yaml.tmpl) starts **suspended**. Render its public
 identifiers and immutable image with `envsubst` after configuring the separate rotator identity.

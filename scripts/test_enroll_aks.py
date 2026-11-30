@@ -24,6 +24,7 @@ def record(x):
     with (home/"calls").open("a") as f: print(x, file=f)
 if tool == "python3":
     if any(v.endswith("/enroll.py") for v in a):
+        assert a[a.index("--subscription")+1]=="sub"
         record("enroll"); sys.exit(int(os.environ["FAIL"]))
     os.execv(sys.executable, [sys.executable,*a])
 if tool == "kubelogin": sys.exit()
