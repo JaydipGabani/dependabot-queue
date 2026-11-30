@@ -116,3 +116,12 @@ turn on HTTP tracing to troubleshoot authentication.
 Do not enable writes against a base without strict up-to-date status checks. GitHub binds its
 merge request to the **head** SHA, not a client-provided base SHA. If a merge queue, another
 reviewer or manual resolution is required, leave the PR for the repository's normal process.
+
+The [rotator template](deploy/rotator.yaml.tmpl) starts **suspended**. Render its public
+identifiers and immutable image with `envsubst` after configuring the separate rotator identity.
+Leave it suspended until private enrollment is complete. After verifying successful rotation,
+the [one-shot approval pilot](deploy/approval-pilot.yaml.tmpl) uses the reviewer access
+credential (not the refresh grant), one named PR, zero retries and a persistent journal.
+Applying that last template is a **live review**, not a dry run. Verify the review, head SHA
+and GitHub review decision afterwards; a successful Job alone is not evidence that a
+maintainer approval counted.

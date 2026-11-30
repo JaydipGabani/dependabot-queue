@@ -5,8 +5,10 @@ metadata:
   namespace: dependabot-queue
 spec:
   podSelector:
-    matchLabels:
-      app: dependabot-queue
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [dependabot-queue, dependabot-queue-rotator, dependabot-queue-pilot]
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:

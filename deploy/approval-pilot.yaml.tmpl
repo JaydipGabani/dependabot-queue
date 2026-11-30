@@ -1,0 +1,102 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: approval-auth
+  namespace: dependabot-queue
+data:
+  auth.json: |
+    {"app_id":"${APP_ID}","private_key_file":"/mnt/secrets-store/worker-app-key","reviewer_login":"${REVIEWER_LOGIN}","reviewer_token_file":"/mnt/secrets-store/reviewer-access"}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: approval-credentials
+  namespace: dependabot-queue
+spec:
+  provider: azure
+  parameters:
+    clientID: "${READER_CLIENT_ID}"
+    tenantId: "${TENANT_ID}"
+    keyvaultName: "${VAULT_NAME}"
+    objects: |
+      array:
+        - |
+          objectName: worker-app-key
+          objectType: secret
+          filePermission: "0440"
+        - |
+          objectName: reviewer-access
+          objectType: secret
+          filePermission: "0440"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: queue-state
+  namespace: dependabot-queue
+spec:
+  accessModes: [ReadWriteOncePod]
+  storageClassName: managed-csi
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: approval-pilot
+  namespace: dependabot-queue
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app: dependabot-queue-pilot
+        azure.workload.identity/use: "true"
+      annotations:
+        azure.workload.identity/skip-containers: worker
+    spec:
+      serviceAccountName: worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: "${IMAGE}"
+          args: ["--mode=approve", "--once", "--state=/state/queue", "--candidates=${PILOT_REPO}#${PILOT_PR}"]
+          env:
+            - name: QUEUE_AUTH_CONFIG
+              value: /etc/dependabot-queue/auth.json
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - {name: auth-config, mountPath: /etc/dependabot-queue, readOnly: true}
+            - {name: credentials, mountPath: /mnt/secrets-store, readOnly: true}
+            - {name: journal, mountPath: /state}
+      volumes:
+        - name: auth-config
+          configMap:
+            name: approval-auth
+        - name: credentials
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: approval-credentials
+        - name: journal
+          persistentVolumeClaim:
+            claimName: queue-state
