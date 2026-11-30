@@ -76,6 +76,10 @@ access to the named Key Vault secret. Set `READER_CLIENT_ID`, `TENANT_ID`, `VAUL
 and `APP_ID` to the public identifiers; none of them is a credential. Render the
 following **only** for the selected cluster. The CSI mount is read-only and no
 Kubernetes Secret or reviewer credential is created.
+AKS CSI exposes these files as `root:root` and kubelet does not change the group on
+a read-only CSI mount. Only the single nonroot worker gets supplementary **group** 0
+to read mode `0440`; it still runs as UID/GID 65532 with no capabilities, no host
+mounts, and a read-only root filesystem. Do not mount these volumes into sidecars.
 
 ```sh
 envsubst '${READER_CLIENT_ID} ${TENANT_ID} ${VAULT_NAME} ${APP_ID}' \

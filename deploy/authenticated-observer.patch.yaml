@@ -8,7 +8,8 @@ spec:
     spec:
       serviceAccountName: worker
       securityContext:
-        fsGroup: 65532
+        # AKS CSI writes 0440 root:root; kubelet does not chgrp read-only CSI mounts.
+        supplementalGroups: [0]
       containers:
         - name: worker
           args: ["--mode=observe", "--interval=1m"]
