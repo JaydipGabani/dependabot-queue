@@ -12,6 +12,10 @@
 // strict, up-to-date status checks. Rule sets alone do not provide this proof.
 // Rebase and retry have no atomic revision precondition; the caller owns
 // deduplication and retry budgets, including ambiguous outcomes after a write.
+//
+// A rate limit pauses new requests across all workers, without replaying the
+// request or discarding a successful response that used the last quota unit.
+// Callers can schedule their next pass with RetryAt.
 package github
 
 import (
@@ -61,6 +65,7 @@ type Client struct {
 	required               map[string][]string
 	api                    string
 	http                   *http.Client
+	cooldown               cooldown
 }
 
 var _ queue.GitHub = (*Client)(nil)
@@ -118,16 +123,21 @@ func (c *Client) request(ctx context.Context, method, path string, auth source, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if auth != nil {
+		if err := c.checkCooldown(ctx); err != nil {
+			return nil, err
+		}
 		token, err := auth(ctx)
 		if err != nil || len(token) == 0 || len(token) > 8192 || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 			return nil, errors.New("GitHub credential unavailable")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	// Another worker can exhaust the quota while this one obtains its token.
+	// Do not reserve a write that the client already knows it cannot dispatch.
+	if err := c.checkCooldown(ctx); err != nil {
+		return nil, err
+	}
 	if beforeWrite != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		if err := beforeWrite(); err != nil {
 			return nil, err
 		}
@@ -140,17 +150,26 @@ func (c *Client) request(ctx context.Context, method, path string, auth source, 
 		return nil, errors.New("GitHub transport failed")
 	}
 	defer resp.Body.Close()
+	received := time.Now()
+	limited := c.cooldown.observeHTTP(received, resp)
 	if resp.StatusCode != want {
 		// Neither API errors nor token suppliers' errors are safe to log.
+		if limited {
+			return nil, fmt.Errorf("%w (HTTP %d)", errRateLimited, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("GitHub %s returned HTTP %d", method, resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(data) > maxResponse {
 		return nil, errInvalid
 	}
+	if path == "/graphql" && c.cooldown.observeGraphQL(received, resp.Header, data, limited) {
+		return nil, errRateLimited
+	}
 	if out != nil && (bytes.Equal(bytes.TrimSpace(data), []byte("null")) || json.Unmarshal(data, out) != nil) {
 		return nil, errInvalid
 	}
+	c.cooldown.succeeded(received)
 	return resp.Header, nil
 }
 

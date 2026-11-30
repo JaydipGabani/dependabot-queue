@@ -145,7 +145,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("anonymous polling requires at least 1h between passes; use a read-only installation token for minute polling")
 	}
 	log := slog.New(slog.NewJSONHandler(out, nil))
-	engine, err := queue.Open(*state, github.New(inst, reviewer, login, req), *mode, log, pilot)
+	client := github.New(inst, reviewer, login, req)
+	engine, err := queue.Open(*state, client, *mode, log, pilot)
 	if err != nil {
 		return err
 	}
@@ -166,7 +167,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if *once {
 			return err
 		}
-		timer := time.NewTimer(*interval)
+		delay := *interval
+		if retry := client.RetryAt(); !retry.IsZero() {
+			delay = max(delay, time.Until(retry))
+			log.Warn("poll deferred by GitHub rate limit", "resume_after", retry.UTC())
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
