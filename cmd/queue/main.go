@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,22 +66,30 @@ func selection(mode, candidates string, all bool) (map[string]map[int]bool, erro
 	return s, nil
 }
 
-func checks(data []byte) (map[string][]string, error) {
+func checks(additions []byte) (map[string][]string, error) {
 	var m map[string][]string
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, errors.New("invalid required-checks JSON")
+	if err := json.Unmarshal(defaultChecks, &m); err != nil || len(m) != len(queue.Repositories) {
+		return nil, errors.New("invalid embedded check policy")
 	}
-	if len(m) != len(queue.Repositories) {
-		return nil, errors.New("required checks must cover all four repositories")
+	if additions != nil {
+		var extra map[string][]string
+		if err := json.Unmarshal(additions, &extra); err != nil || len(extra) == 0 {
+			return nil, errors.New("expected a nonempty object of additional checks")
+		}
+		for repo, names := range extra {
+			if !target(repo) || len(names) == 0 || len(names) > 256 {
+				return nil, errors.New("invalid repository or number of additional checks")
+			}
+			for _, name := range names {
+				if !slices.Contains(m[repo], name) {
+					m[repo] = append(m[repo], name)
+				}
+			}
+		}
 	}
 	for _, repo := range queue.Repositories {
-		if len(m[repo]) == 0 {
-			return nil, errors.New("missing required checks")
-		}
-		for _, name := range m[repo] {
-			if strings.TrimSpace(name) == "" || len(name) > 255 {
-				return nil, errors.New("invalid check name")
-			}
+		if !github.ValidRequiredChecks(m[repo]) {
+			return nil, fmt.Errorf("invalid required checks for %s", repo)
 		}
 	}
 	return m, nil
@@ -95,7 +104,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	state := fs.String("state", "/state", "private state directory; persistent storage required for writes")
 	interval := fs.Duration("interval", 0, "time between passes; default 1m authenticated, 2h anonymous")
 	once := fs.Bool("once", false, "perform one pass then exit")
-	required := fs.String("required-checks", "", "optional JSON check policy file (defaults to embedded policy)")
+	required := fs.String("required-checks", "", "optional JSON checks to add to the mandatory embedded policy")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -106,7 +115,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	data := defaultChecks
+	var data []byte
 	if *required != "" {
 		f, err := os.Open(*required)
 		if err != nil {

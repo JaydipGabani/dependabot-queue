@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestScopeIsExplicitForWrites(t *testing.T) {
 	const r = "open-policy-agent/gatekeeper"
@@ -8,6 +11,7 @@ func TestScopeIsExplicitForWrites(t *testing.T) {
 		if _, err := selection("merge", bad, false); err == nil {
 			t.Fatal("accepted invalid write scope")
 		}
+
 	}
 	p, err := selection("approve", r+"#7", false)
 	if err != nil || !p[r][7] || p[r][8] || p[r][0] {
@@ -21,5 +25,24 @@ func TestScopeIsExplicitForWrites(t *testing.T) {
 	}
 	if _, err := checks(defaultChecks); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExtraChecksCannotReplaceEmbeddedPolicy(t *testing.T) {
+	const repo = "open-policy-agent/gatekeeper"
+	got, err := checks([]byte(`{"open-policy-agent/gatekeeper":["DCO","pilot CI","pilot CI"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got[repo], []string{"DCO", "dependency-review", "Unit test with coverage", "pilot CI"}) {
+		t.Fatalf("unexpected merged checks: %v", got[repo])
+	}
+	if !slices.Contains(got["open-policy-agent/frameworks"], "Unit test") {
+		t.Fatal("omitting another repository weakened its baseline")
+	}
+	for _, invalid := range []string{`{"unlisted/repo":["test"]}`, `{"open-policy-agent/gatekeeper":["a\nb"]}`, `null`} {
+		if _, err := checks([]byte(invalid)); err == nil {
+			t.Fatal("invalid additions must prevent startup")
+		}
 	}
 }

@@ -77,6 +77,8 @@ for your cluster. Use an egress firewall if you need domain-level restrictions.
    accept automated reviews for this policy.
 2. Run authenticated observation. Verify the expected checks and providers on each repo; use
    `--required-checks=/etc/dependabot-queue/checks.json` to require additional named jobs.
+   For example, `{"open-policy-agent/frameworks":["extra CI"]}` adds one check without
+   removing required jobs in that or any other repository.
 3. Give the **single** writer a dedicated `ReadWriteOncePod` Azure Disk PVC. Mount it at
    `/state`; use `--state=/state/queue` so the worker creates its own private subdirectory.
    Use a dedicated service account and read-only CSI credential mount. Keep the rotator identity

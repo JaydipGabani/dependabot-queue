@@ -85,7 +85,7 @@ func New(installation, reviewer func(context.Context) (string, error), reviewerL
 		},
 	}
 	for repo := range repoIDs {
-		if names := required[repo]; validRequired(names) {
+		if names := required[repo]; ValidRequiredChecks(names) {
 			c.required[repo] = slices.Clone(names)
 		}
 	}

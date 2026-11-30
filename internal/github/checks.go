@@ -36,7 +36,8 @@ func validName(name string) bool {
 	return name != "" && len(name) <= 255 && strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
-func validRequired(names []string) bool {
+// ValidRequiredChecks validates one repository's complete required-check policy.
+func ValidRequiredChecks(names []string) bool {
 	if len(names) == 0 || len(names) > 256 {
 		return false
 	}
