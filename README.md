@@ -125,3 +125,9 @@ credential (not the refresh grant), one named PR, zero retries and a persistent 
 Applying that last template is a **live review**, not a dry run. Verify the review, head SHA
 and GitHub review decision afterwards; a successful Job alone is not evidence that a
 maintainer approval counted.
+
+Prefer a custom get/set-only Key Vault role for rotation. If the Azure role-definition
+quota prevents creating it, an administrator can explicitly accept **Secrets Officer**
+on each of `reviewer-rotation` and `reviewer-access` individually. That role also allows
+destructive operations on those two secrets: it is not equivalent to get/set only.
+Do not grant it at vault scope or on `worker-app-key`.
