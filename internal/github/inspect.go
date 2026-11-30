@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
@@ -224,14 +225,14 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 	s.Eligible = true
 	// A change of base does not erase a genuine failure on this head.
 	if err := r.checkCI(p, &s.State); err != nil {
-		return s, err
+		return s, fmt.Errorf("head CI: %w", err)
 	}
 	knownMerge := p.Mergeable != nil && (p.MergeState == "clean" || p.MergeState == "blocked" || p.MergeState == "unstable" || p.MergeState == "has_hooks")
 	s.gateCI(knownMerge, p.MergeState != "unstable")
 
 	if c.installation != nil {
 		if err := r.reviewState(p, &s); err != nil {
-			return s, err
+			return s, fmt.Errorf("review state: %w", err)
 		}
 	} else {
 		// No GraphQL access and no authoritative review or merge decision.

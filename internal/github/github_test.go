@@ -274,6 +274,24 @@ func TestStrictMasterPolicyIsAMergeGate(t *testing.T) {
 	}
 }
 
+func TestUnavailableStrictRulePreventsMergeButDoesNotEraseCI(t *testing.T) {
+	f := newFixture()
+	c := f.client(t, true, "build")
+	problem := obj{"type": "FORBIDDEN", "path": []string{"repository", "ref", "branchProtectionRule"}}
+	f.routes["/graphql"].(obj)["errors"] = []obj{problem}
+	s, err := c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || !s.Eligible || s.CI != "green" || s.MergeReady {
+		t.Fatalf("unavailable strict rule should disable only merging: %+v, %v", s, err)
+	}
+	if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil {
+		t.Fatal("merge without visible strict rule")
+	}
+	problem["path"] = []string{"repository", "pullRequest", "reviewDecision"}
+	if _, err := c.Inspect(t.Context(), testRepo, 7); err == nil {
+		t.Fatal("permission denial on review evidence must fail closed")
+	}
+}
+
 func TestRebaseRechecksMissingExpectedContext(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

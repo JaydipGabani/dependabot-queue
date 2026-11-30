@@ -2,8 +2,11 @@ package github
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -67,8 +70,11 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	owner, name, _ := strings.Cut(r.repo, "/")
 	withReview := loginPattern.MatchString(r.reviewerLogin)
 	var resp struct {
-		Errors []json.RawMessage
-		Data   struct {
+		Errors []struct {
+			Type string
+			Path []any
+		}
+		Data struct {
 			Repository struct {
 				DatabaseID    int64
 				NameWithOwner string
@@ -88,9 +94,27 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	}
 	repo := resp.Data.Repository
 	d := repo.PullRequest
-	if len(resp.Errors) != 0 || repo.DatabaseID != repoIDs[r.repo] || repo.NameWithOwner != r.repo || d.IsMergeQueueEnabled == nil ||
+	ruleReadable := true
+	for _, issue := range resp.Errors {
+		if issue.Type == "FORBIDDEN" && slices.EqualFunc(issue.Path, []string{"repository", "ref", "branchProtectionRule"}, func(a any, b string) bool { return a == b }) {
+			ruleReadable = false
+			continue
+		}
+		// Avoid echoing raw API messages, query arguments or PR-controlled text.
+		field := "unknown"
+		for _, v := range issue.Path {
+			if key, ok := v.(string); ok {
+				switch key {
+				case "pullRequest", "ref", "target", "branchProtectionRule", "requiresStatusChecks", "requiresStrictStatusChecks", "isMergeQueueEnabled", "viewerCanMergeAsAdmin", "isInMergeQueue", "statusCheckRollup", "reviews", "reviewDecision", "commits":
+					field = key
+				}
+			}
+		}
+		return fmt.Errorf("GitHub rejected review evidence for %s (forbidden=%t)", field, issue.Type == "FORBIDDEN")
+	}
+	if repo.DatabaseID != repoIDs[r.repo] || repo.NameWithOwner != r.repo || d.IsMergeQueueEnabled == nil ||
 		d.ReviewDecision == nil || d.IsDraft == nil || d.IsCrossRepository == nil || d.IsInMergeQueue == nil || d.ViewerCanMergeAsAdmin == nil {
-		return errInvalid
+		return errors.New("incomplete repository identity or review/merge capability fields")
 	}
 	if repo.Ref.Target.OID != s.Base || d.Number != p.Number || d.State != "OPEN" || *d.IsDraft || *d.IsCrossRepository ||
 		d.HeadRefName != p.Head.Ref || d.HeadRefOid != s.Head || d.BaseRefName != "master" || d.BaseRefOid != p.Base.SHA ||
@@ -171,7 +195,10 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	// REST can pin only the head. Require positive evidence on the same
 	// master ref that GitHub will reject a merge if the base advances.
 	rule := repo.Ref.BranchProtectionRule
-	s.MergeReady = clean && rule.RequiresStatusChecks && rule.RequiresStrictStatusChecks
+	s.MergeReady = clean && ruleReadable && rule.RequiresStatusChecks && rule.RequiresStrictStatusChecks
+	if !ruleReadable && s.Eligible {
+		s.Reason = "strict base protection is not visible to the installation; no direct merge"
+	}
 	// BLOCKED is normal while the required approval itself is outstanding.
 	// It is never sufficient to merge.
 	s.canApprove = withReview && (clean || (current && d.MergeStateStatus == "BLOCKED" && s.ReviewDecision == "REVIEW_REQUIRED" && p.MergeState == "blocked"))
