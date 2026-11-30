@@ -159,7 +159,10 @@ class Target:
             check(b"Complete=True" in conditions or b"Failed=True" in conditions, "Wait for every Job to terminate.")
         pods = self.execute(self.k + ["get", "pods", "-l", "job-name", "-o", prefix + r'{.status.phase}{"\n"}{end}'])
         check(all(line.partition(b":")[2] in (b"Succeeded", b"Failed") for line in pods.splitlines()), "Wait for all Job pods to exit.")
-        cloud = self.execute(["az", "cloud", "show"] + self.subscription + ["--query", "[name,suffixes.keyvaultDns]", "-o", "json"])
+        account_cloud = self.execute(["az", "account", "show"] + self.subscription + ["--query", "environmentName", "-o", "tsv"])
+        check(account_cloud.strip() == b"AzureCloud", "Expected a public Azure subscription.")
+        # `az cloud show` addresses global cloud metadata, not a subscription.
+        cloud = self.execute(["az", "cloud", "show", "--name", "AzureCloud", "--query", "[name,suffixes.keyvaultDns]", "-o", "json"])
         check(json.loads(cloud) == ["AzureCloud", ".vault.azure.net"], "Expected public Azure Key Vault.")
 
     def versions(self):

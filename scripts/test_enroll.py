@@ -81,7 +81,10 @@ class CLI:
             return {"lease": (self.owner or "").encode(), "cronjobs.batch": self.crons,
                     "jobs.batch": self.jobs, "pods": self.pods}[argv[argv.index("get") + 1]]
         if "cloud" in argv:
+            assert "--subscription" not in argv and argv[argv.index("--name") + 1] == "AzureCloud"
             return b'["AzureCloud", ".vault.azure.net"]'
+        if argv[:3] == ["az", "account", "show"] and argv[argv.index("--subscription") + 1] == "chosen-sub":
+            return b"AzureCloud\n"
         if "list-versions" in argv:
             return json.dumps([{"id": self.ident + "/" + x, "managed": None} for x in self.versions]).encode()
         if "set" in argv and discard:
