@@ -131,8 +131,6 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		return choose(manual, "changes requested")
 	case s.CI == "failed":
 		return choose(manual, "genuine or unclassified CI failure")
-	case s.CI == "stale" && retries.count >= maxRetryRounds:
-		return choose(manual, "PR lifetime retry limit reached")
 	case s.CI == "transient" && retries.count >= maxRetryRounds && retries.attempted(RunAttempt{s.RunID, s.RunAttempt}) == nil:
 		return choose(manual, "PR lifetime retry limit reached")
 	case s.Behind || s.Conflict || s.CI == "missing":

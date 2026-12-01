@@ -295,6 +295,11 @@ func TestFailedWorkflowOptInAndFallback(t *testing.T) {
 		change           func(failureFixture)
 	}{
 		{"timed out", "timed_out", func(failureFixture) {}},
+		{"cancelled in queue", "cancelled", func(f failureFixture) {
+			f.job["runner_id"], f.job["steps"] = 0, []obj{}
+			f.routes["/check-runs/31/annotations"] = []obj{}
+		}},
+		{"cancelled before first step", "cancelled", func(f failureFixture) { f.job["steps"] = []obj{} }},
 		{"push before PR creation", "failure", func(f failureFixture) { f.run["event"], f.run["pull_requests"] = "push", []obj{} }},
 		{"hosted runner unavailable", "startup_failure", func(f failureFixture) {
 			f.job["runner_id"], f.job["steps"] = 0, []obj{}

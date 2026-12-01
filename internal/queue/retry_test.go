@@ -282,6 +282,16 @@ func TestLegacyAndNewRoundsShareOneLifetimeBudget(t *testing.T) {
 			if got := hub.writes(r); got[len(got)-1].kind != merge || got[len(got)-1].s.Number != 2 {
 				t.Fatalf("exhausted PR didn't yield: %v", got)
 			}
+			s.Behind, s.CI, s.FailedRuns = true, "stale", nil
+			hub.update(r, s)
+			pass(t, e)
+			if got := hub.writes(r); got[len(got)-1].kind != rebase {
+				t.Fatal("retry exhaustion also suppressed a necessary rebase")
+			}
+			s.Head, s.Behind, s.CI, s.FailedRuns = strings.Repeat("3", 40), false, "retryable", []RunAttempt{{60, 1}}
+			hub.update(r, s)
+			pass(t, e)
+			wantRetries(t, hub, r, want...) // Rebasing cannot replenish spent retry rounds.
 		})
 	}
 }

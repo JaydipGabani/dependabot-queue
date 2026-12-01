@@ -187,8 +187,11 @@ func (r *workflowProof) attempt(p pull, key runKey, failed []check) (attemptEvid
 				job.CheckRunURL != "https://api.github.com/repos/"+r.repo+"/check-runs/"+strconv.FormatInt(c.ID, 10) {
 				return attemptEvidence{}, nil
 			}
-			if ordinaryFailure(job.Conclusion) && ordinaryFailure(run.Conclusion) && job.RunnerID != nil && *job.RunnerID > 0 && len(job.Steps) > 0 {
-				continue // A job actually ran; its step names, logs and outputs aren't authority.
+			if ordinaryFailure(run.Conclusion) && ordinaryFailure(job.Conclusion) {
+				// A verified cancellation can happen in the queue, before a runner starts any steps.
+				if job.Conclusion == "cancelled" || (job.RunnerID != nil && *job.RunnerID > 0 && len(job.Steps) > 0) {
+					continue
+				}
 			}
 		}
 		// Even startup_failure can mean invalid configuration. An unassigned,
