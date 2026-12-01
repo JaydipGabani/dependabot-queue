@@ -30,6 +30,7 @@ const decisionQuery = `query Inspect($owner:String!, $repo:String!, $number:Int!
     pullRequest(number:$number) {
       number state isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
       mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin reviewDecision
+      autoMergeRequest { enabledAt }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
       reviews(author:$login, last:1) @include(if:$withReview) {
         totalCount nodes { author { login } state body commit { oid } }
@@ -52,6 +53,7 @@ type decision struct {
 	IsDraft, IsCrossRepository, IsInMergeQueue *bool
 	IsMergeQueueEnabled, ViewerCanMergeAsAdmin *bool
 	ReviewDecision                             json.RawMessage
+	AutoMergeRequest                           json.RawMessage
 	Reviews                                    *struct {
 		TotalCount *int
 		Nodes      []opinion
@@ -105,7 +107,7 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 		for _, v := range issue.Path {
 			if key, ok := v.(string); ok {
 				switch key {
-				case "pullRequest", "ref", "target", "branchProtectionRule", "requiresStatusChecks", "requiresStrictStatusChecks", "isMergeQueueEnabled", "viewerCanMergeAsAdmin", "isInMergeQueue", "statusCheckRollup", "reviews", "reviewDecision", "commits":
+				case "pullRequest", "ref", "target", "branchProtectionRule", "requiresStatusChecks", "requiresStrictStatusChecks", "isMergeQueueEnabled", "viewerCanMergeAsAdmin", "isInMergeQueue", "autoMergeRequest", "statusCheckRollup", "reviews", "reviewDecision", "commits":
 					field = key
 				}
 			}
@@ -113,7 +115,7 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 		return fmt.Errorf("GitHub rejected review evidence for %s (forbidden=%t)", field, issue.Type == "FORBIDDEN")
 	}
 	if repo.DatabaseID != repoIDs[r.repo] || repo.NameWithOwner != r.repo || d.IsMergeQueueEnabled == nil ||
-		d.ReviewDecision == nil || d.IsDraft == nil || d.IsCrossRepository == nil || d.IsInMergeQueue == nil || d.ViewerCanMergeAsAdmin == nil {
+		d.ReviewDecision == nil || d.AutoMergeRequest == nil || d.IsDraft == nil || d.IsCrossRepository == nil || d.IsInMergeQueue == nil || d.ViewerCanMergeAsAdmin == nil {
 		return errors.New("incomplete repository identity or review/merge capability fields")
 	}
 	if repo.Ref.Target.OID != s.Base || d.Number != p.Number || d.State != "OPEN" || *d.IsDraft || *d.IsCrossRepository ||
@@ -154,6 +156,10 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	}
 	if *d.IsMergeQueueEnabled || *d.IsInMergeQueue {
 		s.Eligible, s.Reason = false, "base requires a merge queue or pull request is queued"
+	}
+	// Posting an approval could release someone else's pending auto-merge.
+	if string(d.AutoMergeRequest) != "null" {
+		s.Eligible, s.Reason = false, "GitHub auto-merge is armed; leaving PR for a maintainer"
 	}
 	if *d.ViewerCanMergeAsAdmin {
 		s.Eligible, s.Reason = false, "installation can bypass branch protections"

@@ -8,7 +8,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [dependabot-queue, dependabot-queue-rotator, dependabot-queue-pilot]
+        values: [dependabot-queue, dependabot-queue-rotator, dependabot-queue-pilot, dependabot-queue-worker]
   policyTypes: [Ingress, Egress]
   ingress: []
   egress:

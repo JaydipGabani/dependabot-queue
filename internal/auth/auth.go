@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,8 +43,10 @@ func (s *optionalString) UnmarshalJSON(b []byte) error {
 // FromEnv reads only QUEUE_AUTH_CONFIG, a path to a non-secret config file.
 // With no config, observe returns two nil providers for anonymous reads.
 // Never use reviewer for general API calls: it is for submitting an approval only.
-func FromEnv(mode string) (installation func(context.Context) (string, error), reviewer func(context.Context) (string, error), reviewerLogin string, err error) {
-	return newClient(nil).providers(mode, os.Getenv("QUEUE_AUTH_CONFIG"))
+func FromEnv(mode string, logger *slog.Logger) (installation func(context.Context) (string, error), reviewer func(context.Context) (string, error), reviewerLogin string, err error) {
+	c := newClient(nil)
+	c.log = logger
+	return c.providers(mode, os.Getenv("QUEUE_AUTH_CONFIG"))
 }
 
 func (c client) providers(mode, path string) (func(context.Context) (string, error), func(context.Context) (string, error), string, error) {

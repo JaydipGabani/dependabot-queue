@@ -1,0 +1,30 @@
+metadata:
+  name: worker
+spec:
+  selector:
+    matchLabels:
+      app: dependabot-queue-worker
+  template:
+    metadata:
+      labels:
+        app: dependabot-queue-worker
+    spec:
+      securityContext:
+        fsGroup: 65532
+      containers:
+        - name: worker
+          args: ["--mode=approve", "--all-eligible", "--state=/state/queue", "--interval=1m"]
+          volumeMounts:
+            - name: journal
+              mountPath: /state
+      volumes:
+        - name: auth-config
+          configMap:
+            name: approval-auth
+        - name: signing-key
+          csi:
+            volumeAttributes:
+              secretProviderClass: approval-credentials
+        - name: journal
+          persistentVolumeClaim:
+            claimName: queue-state

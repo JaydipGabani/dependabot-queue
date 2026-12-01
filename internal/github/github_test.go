@@ -187,6 +187,27 @@ func TestMutationsDoNotTrustPriorState(t *testing.T) {
 	}
 }
 
+func TestApproveRechecksGitHubAutoMerge(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		f := newFixture()
+		f.needsReview()
+		f.prDecision["autoMergeRequest"] = nil
+		c := f.client(t, true, "build")
+		s, err := c.Inspect(t.Context(), testRepo, 7)
+		if err != nil || !s.Eligible || s.CI != "green" {
+			t.Fatalf("expected a reviewable head: %+v, %v", s, err)
+		}
+		if missing {
+			delete(f.prDecision, "autoMergeRequest")
+		} else {
+			f.prDecision["autoMergeRequest"] = obj{"enabledAt": "2026-01-01T00:00:00Z"}
+		}
+		if err := c.Approve(t.Context(), testRepo, s, allowWrite); err == nil || f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
+			t.Fatalf("review could trigger auto-merge; missing=%v, error=%v", missing, err)
+		}
+	}
+}
+
 func TestMergeRequiresEffectiveApprovalAndCleanState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

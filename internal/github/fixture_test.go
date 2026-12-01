@@ -65,7 +65,7 @@ func newFixture() *fixture {
 	f.rollup = obj{"state": "SUCCESS"}
 	f.prDecision = obj{"number": 7, "state": "OPEN", "isDraft": false, "isCrossRepository": false, "isInMergeQueue": false, "isMergeQueueEnabled": false,
 		"baseRefName": "master", "baseRefOid": base, "headRefName": ref, "headRefOid": head, "mergeable": "MERGEABLE",
-		"mergeStateStatus": "CLEAN", "viewerCanMergeAsAdmin": false, "reviewDecision": "APPROVED", "reviews": obj{"totalCount": 4, "nodes": []obj{f.opinion}},
+		"mergeStateStatus": "CLEAN", "viewerCanMergeAsAdmin": false, "reviewDecision": "APPROVED", "autoMergeRequest": nil, "reviews": obj{"totalCount": 4, "nodes": []obj{f.opinion}},
 		"commits": obj{"nodes": []obj{{"commit": obj{"oid": head, "statusCheckRollup": f.rollup}}}}}
 	f.graphRepo = obj{"databaseId": 154894457, "nameWithOwner": testRepo,
 		"ref":         obj{"target": obj{"oid": base}, "branchProtectionRule": obj{"requiresStatusChecks": true, "requiresStrictStatusChecks": true}},
@@ -144,7 +144,7 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 					Variables obj
 				}
 				if json.NewDecoder(req.Body).Decode(&q) != nil || !strings.HasPrefix(q.Query, "query ") ||
-					!strings.Contains(q.Query, "reviews(author:$login, last:1)") || strings.Contains(q.Query, "states:") ||
+					!strings.Contains(q.Query, "autoMergeRequest { enabledAt }") || !strings.Contains(q.Query, "reviews(author:$login, last:1)") || strings.Contains(q.Query, "states:") ||
 					q.Variables["login"] != "review-user" || q.Variables["number"] != float64(7) {
 					t.Error("expected a fresh query of the last unfiltered reviewer action")
 				}

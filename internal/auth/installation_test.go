@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -54,6 +56,7 @@ func TestInstallationDiscoveryAndScopeProof(t *testing.T) {
 	id, mintURL := int64(456), mint+"456/access_tokens"
 	names := repoList("frameworks", "cert-controller", "gatekeeper-library", "gatekeeper")
 	inline, missing := false, false
+	rights := map[string]string{"pull_requests": "write"}
 	var calls []string
 	c := testClient(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.String())
@@ -64,7 +67,9 @@ func TestInstallationDiscoveryAndScopeProof(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			json.NewEncoder(w).Encode(discoveryRecord(id))
+			record := discoveryRecord(id)
+			record["permissions"] = rights
+			json.NewEncoder(w).Encode(record)
 		case r.Method == http.MethodPost && r.URL.String() == mintURL:
 			checkJWT(t, r.Header.Get("Authorization"), pub, now)
 			grant := readGrant(now)
@@ -91,6 +96,8 @@ func TestInstallationDiscoveryAndScopeProof(t *testing.T) {
 		}
 	})
 	c.now = func() time.Time { return now }
+	var receipt bytes.Buffer
+	c.log = slog.New(slog.NewJSONHandler(&receipt, nil))
 	token, reviewer, _, err := c.providers("observe", path)
 	if err != nil || reviewer != nil || len(calls) != 0 {
 		t.Fatalf("configured observation failed local startup: %v", err)
@@ -106,13 +113,21 @@ func TestInstallationDiscoveryAndScopeProof(t *testing.T) {
 	if !slices.Equal(calls, []string{discovery, mintURL, proof}) {
 		t.Fatal("expected discovery, mint and proof once; cached token needs no requests")
 	}
+	if !strings.Contains(receipt.String(), `"repository_administration":"none"`) {
+		t.Fatal("missing installation permission was not distinguishable from the app registration")
+	}
 	now = now.Add(55 * time.Minute)
 	missing, calls = true, nil
 	if got, err := token(t.Context()); got != "" || err == nil || !slices.Equal(calls, []string{discovery}) {
 		t.Fatal("failed rediscovery must not mint or return the stale token")
 	}
 	id, mintURL, inline, missing, calls = 789, mint+"789/access_tokens", true, false, nil
+	rights["administration"] = "read"
+	receipt.Reset()
 	get()
+	if !strings.Contains(receipt.String(), `"repository_administration":"read"`) {
+		t.Fatal("accepted permission was not observed on rediscovery")
+	}
 	if !slices.Equal(calls, []string{discovery, mintURL}) {
 		t.Fatal("renewal must rediscover; complete mint evidence needs no further request")
 	}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -79,6 +80,7 @@ func tokenKind(s, prefix string) bool {
 type client struct {
 	http *http.Client
 	now  func() time.Time
+	log  *slog.Logger
 }
 
 func newClient(rt http.RoundTripper) client {

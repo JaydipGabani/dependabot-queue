@@ -131,7 +131,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	inst, reviewer, login, err := auth.FromEnv(*mode)
+	log := slog.New(slog.NewJSONHandler(out, nil))
+	inst, reviewer, login, err := auth.FromEnv(*mode, log)
 	if err != nil {
 		return err
 	}
@@ -144,7 +145,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if inst == nil && !*once && *interval < time.Hour {
 		return errors.New("anonymous polling requires at least 1h between passes; use a read-only installation token for minute polling")
 	}
-	log := slog.New(slog.NewJSONHandler(out, nil))
 	client := github.New(inst, reviewer, login, req)
 	engine, err := queue.Open(*state, client, *mode, log, pilot)
 	if err != nil {

@@ -122,6 +122,9 @@ merge request to the **head** SHA, not a client-provided base SHA. If a merge qu
 reviewer or manual resolution is required, leave the PR for the repository's normal process.
 Full merge mode additionally requires repository **Administration: read** to inspect the strict
 protection rule. Neither observation nor the approval-only pilot needs that grant.
+When the worker discovers the installation it logs the installed repository Administration
+permission, not the app registration's requested permission. This is diagnostic only;
+the merge token and the current base's protection must still pass their independent checks.
 
 The [rotator template](deploy/rotator.yaml.tmpl) starts **suspended**. Render its public
 identifiers and immutable image with `envsubst` after configuring the separate rotator identity.
@@ -131,6 +134,29 @@ credential (not the refresh grant), one named PR, zero retries and a persistent 
 Applying that last template is a **live review**, not a dry run. Verify the review, head SHA
 and GitHub review decision afterwards; a successful Job alone is not evidence that a
 maintainer approval counted.
+
+### Enable recurring approvals after a counted pilot
+
+Wait for the pilot Job to finish and verify its review on GitHub. Keep the pilot's
+`queue-state` PVC, `approval-auth` ConfigMap, and `approval-credentials` CSI class.
+Do not run a second writer or rerun the pilot while this Deployment is active.
+
+```sh
+kubectl --context "$CONTEXT" apply -f deploy/network.yaml
+kubectl patch --local --type=strategic -f deploy/observer.yaml \
+  --patch-file deploy/authenticated-observer.patch.yaml -o yaml |
+  kubectl patch --local --type=strategic -f - --patch-file deploy/approval-worker.patch.yaml -o yaml |
+  kubectl set image --local -f - worker="$IMAGE" -o yaml |
+  kubectl --context "$CONTEXT" apply -f -
+```
+
+Verify `deployment/worker` completed a poll with `mode:approve` before scaling the
+read-only `deployment/observer` to zero. This worker approves eligible PRs in all four
+repositories but does not request merges, rebases, or CI reruns. Authenticated workers
+also skip PRs with GitHub auto-merge already armed: an approval could otherwise release
+someone else's merge. The worker does not turn off GitHub auto-merge and cannot prevent
+other actors from changing it after inspection. For rollback, scale `deployment/worker`
+to zero, retain the journal, and restore one replica of `deployment/observer`.
 
 Prefer a custom get/set-only Key Vault role for rotation. If the Azure role-definition
 quota prevents creating it, an administrator can explicitly accept **Secrets Officer**

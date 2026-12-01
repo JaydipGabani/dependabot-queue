@@ -95,12 +95,12 @@ func TestFromEnvNoAmbientTokens(t *testing.T) {
 	t.Setenv("GH_TOKEN", synthetic("ghp_", "ambient"))
 	t.Setenv("GITHUB_TOKEN", synthetic("ghs_", "ambient"))
 	t.Setenv("QUEUE_AUTH_CONFIG", "")
-	i, r, l, err := FromEnv("observe")
+	i, r, l, err := FromEnv("observe", nil)
 	if err != nil || i != nil || r != nil || l != "" {
 		t.Fatal("anonymous observe must return nil providers")
 	}
 	for _, mode := range []string{"merge", "approve", "other", ""} {
-		if i, r, _, err := FromEnv(mode); err == nil || i != nil || r != nil {
+		if i, r, _, err := FromEnv(mode, nil); err == nil || i != nil || r != nil {
 			t.Fatal("unexpected ambient or partial credentials")
 		}
 	}
@@ -109,16 +109,16 @@ func TestFromEnvNoAmbientTokens(t *testing.T) {
 	if err := os.Remove(cfg.ReviewerTokenFile); err != nil {
 		t.Fatal(err)
 	}
-	if i, r, _, err = FromEnv("observe"); err != nil || i == nil || r != nil {
+	if i, r, _, err = FromEnv("observe", nil); err != nil || i == nil || r != nil {
 		t.Fatal("configured observation should not require reviewer secrets")
 	}
-	if i, r, _, err = FromEnv("approve"); err == nil || i != nil || r != nil {
+	if i, r, _, err = FromEnv("approve", nil); err == nil || i != nil || r != nil {
 		t.Fatal("missing reviewer must fail startup in approve")
 	}
 	if err := os.Remove(cfg.PrivateKeyFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err = FromEnv("observe"); err == nil {
+	if _, _, _, err = FromEnv("observe", nil); err == nil {
 		t.Fatal("broken configured installation must not fall back to anonymous")
 	}
 }

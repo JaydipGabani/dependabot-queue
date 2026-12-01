@@ -84,6 +84,7 @@ func (s *installSource) installationID(ctx context.Context, jwt string) (string,
 		RepositorySelection string          `json:"repository_selection"`
 		SuspendedAt         json.RawMessage `json:"suspended_at"`
 		SuspendedBy         *struct{}       `json:"suspended_by"`
+		Permissions         *struct{ Administration string }
 	}
 	const endpoint = githubAPI + "/repos/" + installationOwner + "/gatekeeper/installation"
 	if err := s.c.call(ctx, "discover installation", http.MethodGet, endpoint, jwt, "", nil, http.StatusOK, &inst); err != nil {
@@ -93,6 +94,18 @@ func (s *installSource) installationID(ctx context.Context, jwt string) (string,
 		inst.Account.Login != installationOwner || inst.Account.Type != "Organization" || inst.TargetType != "Organization" ||
 		inst.RepositorySelection != "selected" || string(inst.SuspendedAt) != "null" || inst.SuspendedBy != nil {
 		return "", errors.New("installation is not an active selected-repository grant for the expected app and organization")
+	}
+	if s.c.log != nil {
+		right := "unknown"
+		if inst.Permissions != nil {
+			switch inst.Permissions.Administration {
+			case "":
+				right = "none"
+			case "read", "write":
+				right = inst.Permissions.Administration
+			}
+		}
+		s.c.log.InfoContext(ctx, "GitHub installation verified", "repository_administration", right)
 	}
 	return strconv.FormatInt(inst.ID, 10), nil
 }
