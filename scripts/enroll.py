@@ -8,7 +8,7 @@ import json
 import os
 import re
 import resource
-import select
+import signal
 import ssl
 import subprocess
 import sys
@@ -205,6 +205,21 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, "Invalid arguments; provide public identifiers only.\n")
 
 
+def confirm_line(inp, phrase, timeout=900):
+    def expired(_signum, _frame):
+        raise Stop("Enrollment confirmation timed out.")
+
+    # A noncanonical SSH TTY can make one byte readable before the newline.
+    # Bound the entire read, not just the wait for its first byte.
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+        check(inp.readline(256).rstrip("\n") == phrase, "Enrollment cancelled.")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def main():
     p = Parser(description="Enroll the maintainer from a private, unrecorded Linux terminal.", allow_abbrev=False)
     for flag in ("client-id", "reviewer-login", "subscription", "vault", "context", "namespace"):
@@ -229,8 +244,7 @@ def main():
         def confirm(phrase):
             out.write(f"Target {args.context}/{args.namespace}; reviewer {args.reviewer_login}; client {args.client_id}.\n"
                       f"Private, unrecorded terminal only. Keep all writers suspended. Within 15 minutes type exactly: {phrase}\n")
-            check(select.select([inp], [], [], 900)[0], "Enrollment confirmation timed out.")
-            check(inp.readline(256).rstrip("\n") == phrase, "Enrollment cancelled.")
+            confirm_line(inp, phrase)
 
         def display(code):
             out.write(f"Visit {DEVICE_URL} yourself and enter {code}. Verify the app and account; do not share this code.\n")

@@ -4,8 +4,10 @@ import hashlib
 import io
 import json
 import os
+import pty
 import subprocess
 import sys
+import tty
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -281,9 +283,21 @@ class Tests(unittest.TestCase):
                 group.return_value = os.getpgrp()
                 e.main()
                 flow.assert_called_once()
-                flow.side_effect = lambda _, __, confirm, ___: confirm("fixture")
-                with patch.object(e.select, "select", return_value=([], [], [])), self.assertRaisesRegex(e.Stop, "timed out"):
-                    e.main()
+
+    def test_partial_ssh_terminal_line_still_times_out(self):
+        master, slave = pty.openpty()
+        try:
+            tty.setcbreak(slave)
+            os.write(master, b"x")
+            probe = ("import sys,enroll\ntry: enroll.confirm_line(sys.stdin, 'fixture', 0.1)\n"
+                     "except enroll.Stop as err: sys.exit(str(err))")
+            proc = subprocess.run([sys.executable, "-B", "-c", probe], stdin=slave, capture_output=True,
+                                  cwd=Path(__file__).parent, timeout=5)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stderr.strip(), b"Enrollment confirmation timed out.")
+        finally:
+            os.close(slave)
+            os.close(master)
 
 
 if __name__ == "__main__":
