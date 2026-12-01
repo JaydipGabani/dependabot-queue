@@ -8,15 +8,16 @@ of any review service on the cluster.
 ## What it does
 
 Each repository has its own worker. Within a repository it processes the oldest eligible
-non-draft Dependabot PR first. An older genuinely failing PR stays open for human attention
-and yields to newer PRs. An older PR with pending CI waits **in that repository only**.
+non-draft Dependabot PR first. An older PR whose CI cannot be retried, or still fails
+after its retry budget is spent, stays open and yields to newer PRs. An older PR with
+pending CI waits **in that repository only**.
 Observation reports every selected candidate, including those behind a waiting PR.
 
 | Situation | Behavior in `merge` mode |
 | --- | --- |
 | Wrong bot ID, fork, non-`master` base, or unverified/human commits | Skip regardless of file policy; never check out or execute PR code. |
 | Behind/conflicting branch or expected checks missing | Request `@dependabot rebase` for this head/base. A posted comment is not a successful rebase. Reinspect the head, base and checks before approving. |
-| Failed CI | Retry only proven runner-acquisition failures, at most twice per PR across rebases and restarts. Other failures require human investigation. |
+| Failed CI | With `--retry-failed-ci`, rerun the failed jobs of each verified affected Actions workflow in up to **two rounds per PR**, including failed tests, cancelled jobs and timeouts. Wait for the new results; never approve an unsuccessful check. Without the flag, retry only proven runner-acquisition failures. |
 | Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
 | GitHub auto-merge is already enabled | Approve the eligible green head and let GitHub finish with the **existing** squash, merge, or rebase method. Never submit a competing direct merge. |
 | GitHub counts that review and reports the PR clean, with no auto-merge enabled | Reinspect, then squash-merge with GitHub's expected-head-SHA guard. Never bypass a protection or required merge queue. |
@@ -201,6 +202,14 @@ returned comment author. CI reruns and merges still use the installation. A prev
 confirmed installation comment with no progress for 10 minutes can be followed by
 one maintainer comment for the same head/base. An ambiguous write is never replayed.
 See the [journal and rollback rules](internal/queue/README.md#state-and-recovery).
+
+The merge overlay enables `--retry-failed-ci`. For example, if a PR has both a failed
+unit-test run and a failed E2E run, round one requests **failed jobs only** in each run.
+If only E2E stays red, round two retries only E2E. GitHub may also rerun dependent jobs;
+the worker does not request a full workflow rerun. The budget belongs to the PR, not the
+job or the head SHA: restarts and rebases do not buy two more rounds. A stale green
+result, an untrusted check provider, or someone else's run never authorizes a review.
+`observe` can report this policy without dispatching it, and `approve` never reruns CI.
 
 ```sh
 kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \
