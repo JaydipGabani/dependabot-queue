@@ -16,6 +16,15 @@ type Candidate struct {
 	Created time.Time
 }
 
+// RunAttempt identifies the exact GitHub Actions attempt observed on the PR head.
+type RunAttempt struct {
+	ID      int64 `json:"id"`
+	Attempt int   `json:"attempt"`
+}
+
+// MaxRetryRuns bounds a single round; never silently truncate a retry plan.
+const MaxRetryRuns = 32
+
 // State must be a fresh, internally consistent snapshot for this head and base.
 // Policy and provenance failures set Eligible=false; unknowns never imply green.
 type State struct {
@@ -24,14 +33,15 @@ type State struct {
 	Eligible         bool
 	Reason           string
 	Behind, Conflict bool
-	CI               string // green, pending, missing, failed, transient
+	CI               string // green, pending, missing, failed, transient or retryable
 	RunID            int64
 	RunAttempt       int
-	ReviewDecision   string // APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED or empty
-	AutoMergeMethod  string // GitHub's existing SQUASH, MERGE or REBASE request; empty if unset.
-	MaintainerRebase bool   // Configured rebase commenter, never derived from PR content.
-	OwnApproval      bool   // currently effective automated review on this head by expected user
-	MergeReady       bool   // GitHub reports a clean PR; never bypass rules or a merge queue
+	FailedRuns       []RunAttempt // Proven failed attempts, including while sibling checks are pending.
+	ReviewDecision   string       // APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED or empty
+	AutoMergeMethod  string       // GitHub's existing SQUASH, MERGE or REBASE request; empty if unset.
+	MaintainerRebase bool         // Configured rebase commenter, never derived from PR content.
+	OwnApproval      bool         // currently effective automated review on this head by expected user
+	MergeReady       bool         // GitHub reports a clean PR; never bypass rules or a merge queue
 }
 
 type GitHub interface {

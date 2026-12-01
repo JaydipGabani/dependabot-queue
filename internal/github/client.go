@@ -63,6 +63,7 @@ type Policy struct {
 	AllowAutoMergeApproval bool // A review may release an existing GitHub auto-merge request.
 	AllDependabotPaths     bool // Use verified commit provenance rather than a changed-file allowlist.
 	MaintainerRebase       bool // Send only the fixed rebase command as the verified maintainer.
+	RetryFailedCI          bool // Allow bounded rounds of verified failed Actions jobs, not just runner outages.
 }
 
 type Client struct {
