@@ -1,8 +1,11 @@
 package github
 
 import (
+	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -109,120 +112,7 @@ func (c check) run(repo string) runKey {
 	return runKey{n, c.Suite.ID}
 }
 
-// Even startup_failure can mean an invalid workflow. Require an unassigned,
-// step-less job and the platform's hosted-runner acquisition diagnostic; a
-// failed step cannot turn its own logs or annotations into a reason to retry.
-func (r reader) startupAttempt(p pull, key runKey, failed []int64) (int, error) {
-	var run struct {
-		ID                        int64
-		CheckSuiteID              int64  `json:"check_suite_id"`
-		HeadSHA                   string `json:"head_sha"`
-		HeadBranch                string `json:"head_branch"`
-		Status, Conclusion, Event string
-		RunAttempt                int `json:"run_attempt"`
-		Repository                repository
-		HeadRepository            repository `json:"head_repository"`
-	}
-	if _, err := r.get("/actions/runs/"+strconv.FormatInt(key.id, 10), &run); err != nil {
-		return 0, err
-	}
-	if run.ID != key.id || run.CheckSuiteID != key.suite || run.HeadSHA != p.Head.SHA || run.HeadBranch != p.Head.Ref ||
-		!run.Repository.matches(r.repo) || !run.HeadRepository.matches(r.repo) || (run.Event != "pull_request" && run.Event != "push") ||
-		run.Status != "completed" || !possiblyUnassigned(run.Conclusion) || run.RunAttempt < 1 {
-		return 0, nil
-	}
-	// rerun-failed-jobs operates on the entire run, not one check. Account for
-	// every job on this exact attempt, including jobs absent from the rollup.
-	path := "/actions/runs/" + strconv.FormatInt(run.ID, 10) + "/attempts/" + strconv.Itoa(run.RunAttempt) + "/jobs"
-	jobs, err := pages(r, path, nil, func(path string) ([]workflowJob, int, http.Header, error) {
-		var response struct {
-			Total *int `json:"total_count"`
-			Jobs  []workflowJob
-		}
-		h, err := r.get(path, &response)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		if response.Total == nil || *response.Total < 0 {
-			return nil, 0, nil, errInvalid
-		}
-		return response.Jobs, *response.Total, h, nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	expected := make(map[int64]bool, len(failed))
-	for _, id := range failed {
-		expected[id] = true
-	}
-	seen := map[int64]bool{}
-	for _, job := range jobs {
-		if job.ID < 1 || seen[job.ID] || job.RunID != run.ID || job.RunAttempt != run.RunAttempt || job.HeadSHA != p.Head.SHA || job.Status != "completed" {
-			return 0, nil
-		}
-		seen[job.ID] = true
-		if !expected[job.ID] {
-			if job.Conclusion != "success" && job.Conclusion != "skipped" && job.Conclusion != "neutral" {
-				return 0, nil
-			}
-			continue
-		}
-		if !possiblyUnassigned(job.Conclusion) || job.RunnerID == nil || *job.RunnerID != 0 || job.Steps == nil || len(job.Steps) != 0 {
-			return 0, nil
-		}
-		ok, err := r.runnerUnavailable(job.ID)
-		if err != nil || !ok {
-			return 0, err
-		}
-		delete(expected, job.ID)
-	}
-	if len(expected) != 0 {
-		return 0, nil
-	}
-	return run.RunAttempt, nil
-}
-
-type workflowJob struct {
-	ID                 int64
-	RunID              int64  `json:"run_id"`
-	RunAttempt         int    `json:"run_attempt"`
-	HeadSHA            string `json:"head_sha"`
-	Status, Conclusion string
-	RunnerID           *int64 `json:"runner_id"`
-	Steps              []struct{}
-}
-
-func possiblyUnassigned(conclusion string) bool {
-	return conclusion == "failure" || conclusion == "startup_failure" || conclusion == "cancelled"
-}
-
-func (r reader) runnerUnavailable(id int64) (bool, error) {
-	type annotation struct {
-		Level   string `json:"annotation_level"`
-		Message string
-	}
-	annotations, err := list[annotation](r, "/check-runs/"+strconv.FormatInt(id, 10)+"/annotations", nil)
-	if err != nil {
-		return false, err
-	}
-	const unavailable = "The job was not acquired by Runner of type hosted even after multiple attempts"
-	proven := false
-	for _, a := range annotations {
-		switch a.Level {
-		case "warning", "notice":
-		case "failure":
-			if strings.TrimSuffix(a.Message, ".") != unavailable {
-				return false, nil
-			}
-			proven = true
-		default:
-			return false, nil
-		}
-	}
-	return proven, nil
-}
-
-func (r reader) checkCI(p pull, s *queue.State) error {
+func (r reader) checkCI(p pull, s *snapshot) error {
 	required := map[string]bool{}
 	missing, unsuitable := len(r.required[r.repo]) == 0, false
 	for _, name := range r.required[r.repo] {
@@ -259,20 +149,22 @@ func (r reader) checkCI(p pull, s *queue.State) error {
 			return errInvalid
 		}
 	}
+	// A pending legacy status is not evidence of a trusted Actions rerun.
+	// Wait, but do not use it to release a frozen sibling target.
+	untrustedPending := pending
 	checks, err := r.checks(p.Head.SHA)
 	if err != nil {
 		return err
 	}
 	ids := map[int64]bool{}
-	var retry runKey
-	var failedJobs []int64
+	groups := map[int64][]check{}
 	for _, c := range checks {
 		if c.Head != p.Head.SHA || c.ID <= 0 || ids[c.ID] || !validName(c.Name) || c.App.ID <= 0 {
 			return errInvalid
 		}
 		ids[c.ID] = true
 		if _, expected := required[c.Name]; expected {
-			if c.App.ID != provider(c.Name) {
+			if c.App.ID != provider(c.Name) || (r.policy.RetryFailedCI && c.App.ID == actionsApp && c.run(r.repo).id == 0) {
 				unsuitable = true // A look-alike check cannot vouch for this job.
 			} else {
 				required[c.Name] = true
@@ -281,19 +173,23 @@ func (r reader) checkCI(p pull, s *queue.State) error {
 				}
 			}
 		}
-		switch c.Status {
-		case "queued", "in_progress", "pending", "waiting", "requested":
+		switch {
+		case active(c.Status):
 			pending = true
-		case "completed":
+			if r.policy.RetryFailedCI && (c.Conclusion != "" || c.run(r.repo).id == 0) {
+				untrustedPending = true
+			}
+		case c.Status == "completed":
 			switch c.Conclusion {
 			case "success", "neutral", "skipped":
-			case "failure", "startup_failure", "cancelled":
+			case "failure", "startup_failure", "cancelled", "timed_out":
 				k := c.run(r.repo)
-				if k.id == 0 || (retry.id != 0 && retry != k) {
+				group := groups[k.id]
+				if k.id == 0 || (!r.policy.RetryFailedCI && c.Conclusion == "timed_out") ||
+					(len(group) > 0 && group[0].Suite.ID != k.suite) || (len(group) == 0 && len(groups) == queue.MaxRetryRuns) {
 					hardFailure = true
 				} else {
-					retry = k
-					failedJobs = append(failedJobs, c.ID)
+					groups[k.id] = append(group, c)
 				}
 			default:
 				hardFailure = true
@@ -308,16 +204,58 @@ func (r reader) checkCI(p pull, s *queue.State) error {
 	switch {
 	// A present but unsuitable check is not evidence that a check is absent.
 	// With no missing expected jobs, yield instead of requesting a rebase.
-	case hardFailure || (unsuitable && !missing) || (retry.id != 0 && (pending || missing || len(failedJobs) > 8)):
+	case hardFailure || (unsuitable && (!missing || r.policy.RetryFailedCI)) || (len(groups) != 0 && missing):
 		s.CI = "failed"
-	case retry.id != 0:
+	case len(groups) != 0:
 		s.CI = "failed"
-		attempt, err := r.startupAttempt(p, retry, failedJobs)
-		if err != nil {
-			return err
+		proof := workflowProof{reader: r, readsLeft: maxRetryProofReads}
+		if !r.policy.RetryFailedCI {
+			if pending || len(groups) != 1 {
+				return nil
+			}
+			// Preserve the runner-only one-run/eight-failed-jobs policy and its
+			// original pagination limits (jobs plus each job's annotations).
+			proof.readsLeft = 1 + (1+8)*maxPages
+		} else if s.Behind || s.Conflict {
+			return nil
 		}
-		if attempt > 0 {
-			s.CI, s.RunID, s.RunAttempt = "transient", retry.id, attempt
+		var verified []queue.RunAttempt
+		runs := map[int64]workflowRun{}
+		for _, id := range slices.Sorted(maps.Keys(groups)) {
+			group := groups[id]
+			if !r.policy.RetryFailedCI && len(group) > 8 {
+				return nil
+			}
+			evidence, err := proof.attempt(p, runKey{id, group[0].Suite.ID}, group)
+			if errors.Is(err, errProofLimit) {
+				return nil // Never publish a partial round.
+			}
+			if err != nil {
+				return err
+			}
+			if evidence.active || evidence.lagging {
+				pending = true
+				untrustedPending = untrustedPending || evidence.lagging
+				continue
+			}
+			if evidence.run.RunAttempt == 0 {
+				return nil
+			}
+			verified = append(verified, queue.RunAttempt{ID: id, Attempt: evidence.run.RunAttempt})
+			runs[id] = evidence.run
+		}
+		if !r.policy.RetryFailedCI {
+			s.CI, s.RunID, s.RunAttempt = "transient", verified[0].ID, verified[0].Attempt
+		} else {
+			s.CI, s.FailedRuns = "retryable", verified
+			if pending {
+				s.CI = "pending"
+			}
+			if untrustedPending {
+				s.FailedRuns = nil
+			} else {
+				s.failedRuns = runs
+			}
 		}
 	case pending:
 		s.CI = "pending"

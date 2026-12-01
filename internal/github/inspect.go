@@ -168,14 +168,18 @@ func (r reader) compare(base, head string) (comparison, error) {
 type snapshot struct {
 	queue.State
 	canApprove bool
+	failedRuns map[int64]workflowRun // Internal bookends for the final pre-dispatch read.
 }
 
 // Mergeability can veto green; it cannot clear a head-bound failure. If the
 // mergeability calculation is still unknown, don't act on CI alone either.
 func (s *snapshot) gateCI(known, allowsGreen bool) {
 	stale := s.Behind || s.Conflict
+	if stale && len(s.FailedRuns) > 0 {
+		s.CI, s.FailedRuns = "failed", nil
+	}
 	if s.CI != "failed" && ((!stale && !known) || (s.CI == "green" && (stale || !allowsGreen))) {
-		s.CI, s.RunID, s.RunAttempt = "pending", 0, 0
+		s.CI, s.RunID, s.RunAttempt, s.FailedRuns = "pending", 0, 0, nil
 	}
 }
 
@@ -233,7 +237,7 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 	}
 	s.Eligible = true
 	// A change of base does not erase a genuine failure on this head.
-	if err := r.checkCI(p, &s.State); err != nil {
+	if err := r.checkCI(p, &s); err != nil {
 		return s, fmt.Errorf("head CI: %w", err)
 	}
 	knownMerge := p.Mergeable != nil && (p.MergeState == "clean" || p.MergeState == "blocked" || p.MergeState == "unstable" || p.MergeState == "has_hooks")

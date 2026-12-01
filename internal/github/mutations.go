@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/JaydipGabani/dependabot-queue/internal/queue"
@@ -81,10 +82,46 @@ func (c *Client) Retry(ctx context.Context, repo string, prior queue.State, befo
 	if err != nil {
 		return err
 	}
-	if s.Behind || s.Conflict || s.CI != "transient" || s.RunID <= 0 || s.RunID != prior.RunID || s.RunAttempt != prior.RunAttempt {
+	if s.Behind || s.Conflict || prior.RunID <= 0 || prior.RunAttempt <= 0 {
 		return errPolicy
 	}
-	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/actions/runs/"+strconv.FormatInt(s.RunID, 10)+"/rerun-failed-jobs",
+	path := "/repos/" + repo + "/actions/runs/" + strconv.FormatInt(prior.RunID, 10)
+	if c.policy.RetryFailedCI {
+		target := queue.RunAttempt{ID: prior.RunID, Attempt: prior.RunAttempt}
+		if !slices.Contains(prior.FailedRuns, target) || !slices.Contains(s.FailedRuns, target) {
+			return errPolicy
+		}
+		switch prior.CI {
+		case "retryable":
+			// The reservation can freeze this whole plan. Nothing may have
+			// joined, disappeared, advanced an attempt, or started running.
+			if s.CI != "retryable" || !slices.Equal(prior.FailedRuns, s.FailedRuns) {
+				return errPolicy
+			}
+		case "pending":
+			// Only the queue can select a frozen member during pending CI.
+			// Other members can progress without invalidating this exact one.
+			if s.CI != "pending" && s.CI != "retryable" {
+				return errPolicy
+			}
+		default:
+			return errPolicy
+		}
+		// Completing the other proofs and the GraphQL bookend can take many
+		// reads. Recheck the selected run's mutable position last: GitHub's
+		// failed-jobs POST has no atomic expected-attempt parameter.
+		var latest workflowRun
+		if _, err := c.request(ctx, http.MethodGet, path, c.installation, nil, &latest, http.StatusOK, nil); err != nil {
+			return err
+		}
+		proven := s.failedRuns[target.ID]
+		if latest.runMetadata != proven.runMetadata || latest.PullRequests == nil || !slices.Equal(latest.PullRequests, proven.PullRequests) {
+			return errPolicy
+		}
+	} else if s.CI != "transient" || s.RunID != prior.RunID || s.RunAttempt != prior.RunAttempt {
+		return errPolicy
+	}
+	_, err = c.request(ctx, http.MethodPost, path+"/rerun-failed-jobs",
 		c.installation, nil, nil, http.StatusCreated, beforeWrite)
 	return err
 }
