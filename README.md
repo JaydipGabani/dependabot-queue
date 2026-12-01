@@ -206,10 +206,15 @@ See the [journal and rollback rules](internal/queue/README.md#state-and-recovery
 The merge overlay enables `--retry-failed-ci`. For example, if a PR has both a failed
 unit-test run and a failed E2E run, round one requests **failed jobs only** in each run.
 If only E2E stays red, round two retries only E2E. GitHub may also rerun dependent jobs;
-the worker does not request a full workflow rerun. The budget belongs to the PR, not the
-job or the head SHA: restarts and rebases do not buy two more rounds. A stale green
-result, an untrusted check provider, or someone else's run never authorizes a review.
+the worker does not request a full workflow rerun. The budget counts **worker-issued**
+rounds for the PR, not GitHub's attempt number on an individual run. A restart, a
+maintainer rerun or a rebase does not reset that budget. GitHub's own
+[rerun limits](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+also apply. A stale green result, an untrusted check provider, or someone else's run
+never authorizes a review.
 `observe` can report this policy without dispatching it, and `approve` never reruns CI.
+To stop broad retries, remove `--retry-failed-ci` while keeping the current image and
+journal. Do not roll back the journal or replace its PVC to recover the retry budget.
 
 ```sh
 kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \
