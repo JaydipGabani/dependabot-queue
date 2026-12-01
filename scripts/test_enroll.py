@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 import enroll as e
 
@@ -251,19 +251,39 @@ class Tests(unittest.TestCase):
         self.assertEqual(digest.strip().decode(), hashlib.sha256(payload).hexdigest())
 
     def test_cli_cannot_start_in_pipeline(self):
-        cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("enroll.py")), "--subscription", "chosen-sub", "--client-id", "fixture",
+        cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("enroll.py")), "--trusted-ssh", "--subscription", "chosen-sub", "--client-id", "fixture",
                "--vault", "fixture-vault", "--context", "test", "--namespace", "test", "--reviewer-login", "Reviewer"]
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, env={"PATH": ""})
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn(b"private local Linux TTY", p.stderr)
+        self.assertIn(b"private Linux TTY", p.stderr)
         self.assertEqual(p.stdout, b"")
 
     def test_ci_cannot_qualify_by_allocating_a_pty(self):
-        argv = ["enroll", "--subscription", "chosen-sub", "--client-id", "fixture", "--vault", "test-vault", "--context", "cluster",
+        argv = ["enroll", "--trusted-ssh", "--subscription", "chosen-sub", "--client-id", "fixture", "--vault", "test-vault", "--context", "cluster",
                 "--namespace", "queue", "--reviewer-login", "Reviewer"]
         with patch.object(sys, "argv", argv), patch.dict(os.environ, {"CI": "true"}, clear=True), \
-             patch.object(os, "isatty", return_value=True), self.assertRaisesRegex(e.Stop, "private local Linux TTY"):
+             patch.object(os, "isatty", return_value=True), self.assertRaisesRegex(e.Stop, "private Linux TTY"):
             e.main()
+
+    def test_interactive_ssh_needs_opt_in_and_foreground(self):
+        argv = ["enroll", "--subscription", "chosen-sub", "--client-id", "fixture", "--vault", "test-vault",
+                "--context", "cluster", "--namespace", "queue", "--reviewer-login", "Reviewer"]
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, {"SSH_CONNECTION": "fixture"}, clear=True), \
+             patch.object(os, "isatty", return_value=True), patch("builtins.open", mock_open()), \
+             patch.object(e.resource, "setrlimit"), patch.object(os, "tcgetpgrp", return_value=-1) as group, \
+             patch.object(e, "enroll") as flow:
+            with self.assertRaisesRegex(e.Stop, "--trusted-ssh"):
+                e.main()
+            with patch.object(sys, "argv", argv + ["--trusted-ssh"]):
+                with self.assertRaisesRegex(e.Stop, "foreground"):
+                    e.main()
+                flow.assert_not_called()
+                group.return_value = os.getpgrp()
+                e.main()
+                flow.assert_called_once()
+                flow.side_effect = lambda _, __, confirm, ___: confirm("fixture")
+                with patch.object(e.select, "select", return_value=([], [], [])), self.assertRaisesRegex(e.Stop, "timed out"):
+                    e.main()
 
 
 if __name__ == "__main__":

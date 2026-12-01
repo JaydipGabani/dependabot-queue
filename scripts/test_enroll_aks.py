@@ -22,9 +22,12 @@ user = "00000000-0000-4000-8000-000000000001"
 def emit(x): print(x); sys.exit()
 def record(x):
     with (home/"calls").open("a") as f: print(x, file=f)
+if os.environ.get("EARLY_DENIAL"):
+    record("unexpected tool invocation"); sys.exit(99)
 if tool == "python3":
     if any(v.endswith("/enroll.py") for v in a):
         assert a[a.index("--subscription")+1]=="sub"
+        assert ("--trusted-ssh" in a) == ("SSH_CONNECTION" in os.environ)
         record("enroll"); sys.exit(int(os.environ["FAIL"]))
     os.execv(sys.executable, [sys.executable,*a])
 if tool == "kubelogin": sys.exit()
@@ -57,8 +60,12 @@ raise SystemExit("unexpected fake operation")
 
 class BootstrapTests(unittest.TestCase):
     def test_scoped_cleanup_even_when_enrollment_fails(self):
-        for fail, exists in ((False, False), (True, False), (False, True)):
-            with self.subTest(fail=fail, exists=exists), tempfile.TemporaryDirectory() as d:
+        for result, exists, flags, session in (
+                (0, False, [], {}), (1, False, [], {}), (0, True, [], {}),
+                (0, False, ["--trusted-ssh"], {"SSH_CONNECTION": "fixture"}),
+                (2, False, [], {"SSH_TTY": "/dev/pts/fixture"}),
+                (2, False, ["--trusted-ssh"], {"SSH_CONNECTION": "fixture", "GITLAB_CI": "true"})):
+            with self.subTest(result=result, exists=exists, flags=flags, session=session), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 tools = root / "tools"
                 tools.mkdir()
@@ -68,12 +75,16 @@ class BootstrapTests(unittest.TestCase):
                     stub = tools / name
                     stub.write_text(f"#!{sys.executable}\n" + STUB)
                     stub.chmod(0o700)
-                cmd = shlex.join(["bash", str(ROOT / "enroll-aks.sh"), "sub", "group", "cluster", "vault", "client", "Reviewer"])
+                cmd = shlex.join(["bash", str(ROOT / "enroll-aks.sh"), *flags, "sub", "group", "cluster", "vault", "client", "Reviewer"])
                 proc = subprocess.run([shutil.which("script"), "-eqc", cmd, "/dev/null"], input=b"grant\n",
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20,
                                       env={"PATH": str(tools), "HOME": d, "TMPDIR": d, "SHELL": shutil.which("bash"),
-                                           "FAIL": str(int(fail)), "EXISTS": str(int(exists))})
-                self.assertEqual(proc.returncode, int(fail), proc.stdout.decode())
-                self.assertEqual((root / "calls").read_text().splitlines(),
-                                 ["enroll"] if exists else ["grant", "enroll", "revoke"])
+                                           "FAIL": str(int(result == 1)), "EXISTS": str(int(exists)),
+                                           "EARLY_DENIAL": "1" if result == 2 else "", **session})
+                self.assertEqual(proc.returncode, result, proc.stdout.decode())
+                if result == 2:
+                    self.assertFalse((root / "calls").exists())
+                else:
+                    self.assertEqual((root / "calls").read_text().splitlines(),
+                                     ["enroll"] if exists else ["grant", "enroll", "revoke"])
                 self.assertFalse((root / "grant").exists())

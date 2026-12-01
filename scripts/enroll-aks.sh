@@ -4,12 +4,25 @@ set +x
 set -euo pipefail
 umask 077
 
+ssh_option=()
+if [[ ${1-} == --trusted-ssh ]]; then
+    ssh_option=(--trusted-ssh)
+    shift
+fi
 if [[ $# != 6 ]]; then
-    printf '%s\n' 'Usage: bash scripts/enroll-aks.sh SUBSCRIPTION RESOURCE_GROUP CLUSTER VAULT APP_CLIENT_ID GITHUB_LOGIN' >&2
+    printf '%s\n' 'Usage: bash scripts/enroll-aks.sh [--trusted-ssh] SUBSCRIPTION RESOURCE_GROUP CLUSTER VAULT APP_CLIENT_ID GITHUB_LOGIN' >&2
     exit 2
 fi
-if [[ ! -t 0 || ! -t 1 || ! -t 2 || -v SSH_CONNECTION || -v SSH_TTY || -v CI || -v GITHUB_ACTIONS || -v KUBERNETES_SERVICE_HOST || -v SSLKEYLOGFILE || -v SSL_CERT_FILE || -v SSL_CERT_DIR ]]; then
-    printf '%s\n' 'Use a private, unrecorded local Linux/WSL terminal, not CI or SSH.' >&2
+if [[ ! -t 0 || ! -t 1 || ! -t 2 || -v CI || -v GITHUB_ACTIONS || -v GITLAB_CI || -v TF_BUILD || -v JENKINS_URL || -v BUILDKITE || -v CODESPACES || -v KUBERNETES_SERVICE_HOST || -v SSLKEYLOGFILE || -v SSL_CERT_FILE || -v SSL_CERT_DIR ]]; then
+    printf '%s\n' 'Use a private Linux TTY without CI, TLS overrides, pipes or redirections.' >&2
+    exit 2
+fi
+if [[ ( -v SSH_CONNECTION || -v SSH_TTY || -v SSH_CLIENT ) && ${#ssh_option[@]} -eq 0 ]]; then
+    printf '%s\n' 'For a trusted SSH host and an unrecorded terminal, explicitly pass --trusted-ssh.' >&2
+    exit 2
+fi
+if ! python3 -I -c 'import os,sys; sys.exit(not (sys.platform.startswith("linux") and os.tcgetpgrp(0) == os.getpgrp()))'; then
+    printf '%s\n' 'Enrollment requires a foreground Linux terminal.' >&2
     exit 2
 fi
 sub=$1 group=$2 cluster=$3 vault=$4 app=$5 reviewer=$6
@@ -79,8 +92,8 @@ existing=$(az rest --subscription "$sub" --method get --url "$list" -o json |
       and (.properties.roleDefinitionId|ascii_downcase)==($r|ascii_downcase))]|length end')
 if [[ $existing == 0 ]]; then
     printf 'Temporary Secrets Officer on %s only (includes read/delete). No access to worker-app-key.\n' "$scope"
-    printf 'Type grant to permit this one-time assignment: '
-    read -r answer
+    printf 'Type grant within 15 minutes to permit this one-time assignment: '
+    read -r -t 900 answer || { echo 'Enrollment cancelled or timed out.' >&2; exit 1; }
     [[ $answer == grant ]] || { echo 'Cancelled.'; exit 1; }
     printf 'Temporary assignment for recovery if interrupted: %s\n' "$entity"
     body=$(jq -nc --arg p "$oid" --arg r "$role" '{properties:{principalId:$p,principalType:"User",roleDefinitionId:$r,description:"One-time reviewer enrollment; revoke on exit."}}')
@@ -95,5 +108,5 @@ if [[ $existing == 0 ]]; then
         sleep 8
     done
 fi
-python3 -I "$script_dir/enroll.py" --subscription "$sub_id" --client-id "$app" --reviewer-login "$reviewer" \
+python3 -I "$script_dir/enroll.py" "${ssh_option[@]}" --subscription "$sub_id" --client-id "$app" --reviewer-login "$reviewer" \
     --vault "$vault" --context "$context" --namespace dependabot-queue

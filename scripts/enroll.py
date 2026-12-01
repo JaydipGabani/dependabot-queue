@@ -8,6 +8,7 @@ import json
 import os
 import re
 import resource
+import select
 import ssl
 import subprocess
 import sys
@@ -205,26 +206,30 @@ class Parser(argparse.ArgumentParser):
 
 
 def main():
-    p = Parser(description="Enroll the maintainer only from a private, unrecorded local Linux terminal.")
+    p = Parser(description="Enroll the maintainer from a private, unrecorded Linux terminal.", allow_abbrev=False)
     for flag in ("client-id", "reviewer-login", "subscription", "vault", "context", "namespace"):
         p.add_argument("--" + flag, required=True)
     p.add_argument("--replace-existing", action="store_true", help="explicit recovery of an existing grant, not routine rotation")
+    p.add_argument("--trusted-ssh", action="store_true", help="allow interactive SSH on a host trusted with the delegated credential")
     args = p.parse_args()
     check(matches(args.subscription, r"[A-Za-z0-9][A-Za-z0-9._ -]{0,100}") and matches(args.client_id, r"[A-Za-z0-9._-]{1,100}") and matches(args.reviewer_login, r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
           and matches(args.vault, r"[a-z][a-z0-9-]{1,22}[a-z0-9]") and "--" not in args.vault
           and matches(args.context, r"[A-Za-z0-9][A-Za-z0-9._/@:-]{0,252}")
           and matches(args.namespace, r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"), "Invalid public identifier.")
     blocked = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "TF_BUILD", "JENKINS_URL", "BUILDKITE",
-               "SSH_CONNECTION", "SSH_TTY", "CODESPACES", "KUBERNETES_SERVICE_HOST", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+               "CODESPACES", "KUBERNETES_SERVICE_HOST", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR")
     check(sys.platform.startswith("linux") and all(os.isatty(i) for i in (0, 1, 2)) and not any(k in os.environ for k in blocked),
-          "Requires a private local Linux TTY, no CI, TLS overrides, pipes or redirections.")
+          "Requires a private Linux TTY, no CI, TLS overrides, pipes or redirections.")
+    check(args.trusted_ssh or not any(k in os.environ for k in ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")),
+          "For a trusted SSH host and an unrecorded terminal, explicitly pass --trusted-ssh.")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     with open("/dev/tty", "r", encoding="ascii") as inp, open("/dev/tty", "w", encoding="ascii", buffering=1) as out:
         check(os.tcgetpgrp(inp.fileno()) == os.getpgrp(), "Requires a foreground terminal.")
 
         def confirm(phrase):
             out.write(f"Target {args.context}/{args.namespace}; reviewer {args.reviewer_login}; client {args.client_id}.\n"
-                      f"Private, unrecorded terminal only. Keep all writers suspended. Type exactly: {phrase}\n")
+                      f"Private, unrecorded terminal only. Keep all writers suspended. Within 15 minutes type exactly: {phrase}\n")
+            check(select.select([inp], [], [], 900)[0], "Enrollment confirmation timed out.")
             check(inp.readline(256).rstrip("\n") == phrase, "Enrollment cancelled.")
 
         def display(code):

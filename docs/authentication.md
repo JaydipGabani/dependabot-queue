@@ -85,6 +85,12 @@ The Linux `rotate` command is a separate **one-shot** job for AKS Workload Ident
    bash scripts/enroll-aks.sh "$subscription" "$resource_group" "$cluster" "$vault" "$app_client_id" "$reviewer"
    ```
 
+   To use a **trusted SSH workstation**, add `--trusted-ssh` immediately after `scripts/enroll-aks.sh`
+   (or pass it directly to `enroll.py`). The remote host receives the GitHub tokens during the exchange.
+   Use a private, unrecorded foreground terminal accessible only to you, on a host whose administrators
+   you trust with those tokens. The flag does not permit CI, pipes, shared/recorded terminals or unattended
+   confirmation. Enrollment prompts expire after 15 minutes; the wrapper still revokes its temporary role.
+
    This requires Bash, `python3`, `jq`, `az`, `kubectl`, and `kubelogin`. It uses a private temporary kubeconfig rather than switching contexts, checks that the rotator is suspended, and offers a temporary Secrets Officer grant on **only** `reviewer-rotation`. This grants read/delete as well as set on that single secret. It never grants access to the signing key, never removes an existing assignment, and verifies removal of its own assignment on exit. On an untrappable interruption, reconcile the specific assignment ID printed before the grant. It does not resume a rotator or start a PR review.
 
    If you already have the narrower required permissions and a trusted kubeconfig, use the helper directly. All flags below are **public identifiers**:
