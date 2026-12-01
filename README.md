@@ -147,6 +147,19 @@ writable, which the worker correctly rejects. If that happened, stop all journal
 and reconcile the existing disk and checksums before restoring only the private modes.
 Do not delete or reinitialize the PVC to recover.
 
+**Upgrading an existing worker with `fsGroup: 65532`:** stop it and explicitly remove
+that field from the **live** Deployment before applying the rendered manifest. An omitted
+field in a new manifest need not remove a value set by a different field manager.
+
+```sh
+kubectl --context "$CONTEXT" -n dependabot-queue scale deployment/worker --replicas=0
+kubectl --context "$CONTEXT" -n dependabot-queue wait --for=delete pod -l app=dependabot-queue-worker --timeout=120s
+kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker --type=json \
+  -p '[{"op":"test","path":"/spec/replicas","value":0},{"op":"test","path":"/spec/template/spec/securityContext/fsGroup","value":65532},{"op":"remove","path":"/spec/template/spec/securityContext/fsGroup"}]'
+```
+
+For either a fresh worker or the completed migration:
+
 ```sh
 kubectl --context "$CONTEXT" apply -f deploy/network.yaml
 kubectl patch --local --type=strategic -f deploy/observer.yaml \
