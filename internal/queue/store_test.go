@@ -144,6 +144,44 @@ func TestStoreFailureLatchesAcrossRepositories(t *testing.T) {
 	hub.want(t, b)
 }
 
+func TestInconsistentRetryJournalRefusesWriter(t *testing.T) {
+	r, hub, s := Repositories[0], newHub(), ready(1)
+	start := record{Action: retryRound, Head: s.Head, Base: s.Base, At: time.Unix(1_800_000_000, 0), RunID: 1, Attempt: 1,
+		Members: []RunAttempt{{1, 1}, {2, 1}}, Confirmed: true}
+	member := record{Action: retryMember, Head: s.Head, Base: s.Base, At: start.At, RunID: 2, Attempt: 1, Confirmed: true}
+	foreign := member
+	foreign.RunID = 3
+	stale := start
+	stale.RunID, stale.Members = 3, []RunAttempt{{1, 1}, {3, 1}}
+	legacy := member
+	legacy.Action, legacy.RunID = retry, 4
+	for _, tc := range []struct {
+		name   string
+		writes []record
+	}{
+		{"orphan POST", []record{member}},
+		{"unplanned target", []record{start, foreign}},
+		{"duplicate POST", []record{start, member, member}},
+		{"second plan with stale member", []record{start, stale}},
+		{"prior round no longer active", []record{start, legacy, member}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := stateDir(t)
+			e := openTestEngine(t, dir, hub, "merge", all(r))
+			j := e.store.repos[r]
+			j.PRs[1] = history{Writes: tc.writes}
+			if err := e.store.save(j); err != nil { // valid checksum, inconsistent intent history
+				t.Fatal(err)
+			}
+			e.Close()
+			if writer, err := Open(dir, hub, "merge", nil, all(r)); err == nil {
+				writer.Close()
+				t.Fatal("opened inconsistent retry history")
+			}
+		})
+	}
+}
+
 type onInspect struct {
 	*fakeHub
 	after func() error

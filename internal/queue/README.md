@@ -22,8 +22,8 @@ For programmatic observe callers, only a nil pilot means unrestricted reads:
 an explicit empty or false-only pilot makes no GitHub calls. The `[0]` sentinel
 includes every listed candidate in that repository, not in other repositories.
 
-**Queue order.** Ineligible PRs, changes requested, and genuine failures yield
-immediately; a real failure wins even over a stale base. The latest manual
+**Queue order.** Ineligible PRs, changes requested, and non-retryable failures
+yield immediately; an unclassified failure wins even over a stale base. The latest manual
 reason and affected head/base are recorded. Such PRs are inspected again on
 subsequent polls so a fix or a human rerun on the same head can recover.
 Pending CI on the active candidate waits, without delaying other repositories.
@@ -35,18 +35,44 @@ confirmed installation-authored request still stalled after 10 minutes may get
 one replacement with the authorized maintainer identity. A maintainer request
 is never repeated for that pair, even after restart or disabling the flag.
 GitHub accepting a comment does not mean Dependabot accepted the command:
-look for a new head, fresh checks or a Dependabot reply. A transient failure gets at most two
-worker reruns over the PR's lifetime, including across head/base changes,
-temporary disappearance and restarts. A run ID/attempt is never rerun twice.
-An unchanged rebase or rerun result waits **10 minutes** from reservation,
-then yields without repeating the request. A newly reported pending check
-still waits; there is no wall-clock expiry for actual pending CI.
+look for a new head, fresh checks or a Dependabot reply.
+
+**Retry unit: one round, not one POST.** A PR has **two rounds over its entire
+lifetime**, across head/base changes, disappearance, mode changes and restarts.
+By default a `transient` failure consumes one round for one allowlisted
+run/attempt. With workflow-failure retries enabled, `retryable` means all
+expected checks have settled and the adapter verified every failed run. One
+round freezes that full set (1–32 distinct runs, ordered by ID). An oversized
+snapshot is rejected, never truncated. A stale/conflicting PR gets a rebase
+instead of retrying old workflows. Missing or unsupported evidence is not green.
+
+Each still-failed member gets its own request in the same poll, after a fresh
+inspection. A pending snapshot may finish a frozen round **only** for exact,
+not-yet-sent run/attempts on the same head and base. It cannot start a round.
+Disappeared, passing or changed attempts are never retried from the old plan.
+A settled snapshot may start the next round only if none of its failures is
+an already-requested or older attempt. An unchanged retry or rebase waits
+**10 minutes** from reservation, then yields rather than sending it again.
+Pending CI without such a stalled failure still waits without a timeout.
+After both rounds, fresh failures yield to the next PR; a later fully green
+inspection can still approve or merge through the normal gates.
+
+Observe logs the sorted `planned_run_ids` and `planned_run_count` for a proposed
+retry. It does **not** open the writer's journal or report remaining budget.
+In write mode, each `workflow rerun acknowledged` log entry identifies `repo`,
+`pr`, `head`, `round` / `max_rounds`, `run_id` and the **prior** `run_attempt`.
+Compare each distinct run ID's updated attempt in GitHub; an acknowledged POST
+alone is not evidence that CI ran or passed.
 
 The adapter, not this package, establishes provenance, checks the allowed
 files and jobs, verifies that a review is effective on the *current* head,
-and binds review/merge API requests to the supplied SHA. It must supply
-fresh snapshots, honor context deadlines and keep secrets out of reasons and
-errors. A successful local reservation does not make a GitHub call atomic.
+and binds review/merge API requests to the supplied SHA. Before a rerun POST
+it must still verify the selected failed attempt and head/base; a proposed
+new round also relies on the complete, settled set remaining current. Reject
+changed evidence **before** reservation. GitHub's rerun POST addresses a run
+ID, not an atomic compare-and-swap on its attempt. Fresh verification and a
+local reservation cannot exclude a human write racing GitHub. Honor context
+deadlines and keep secrets out of reasons and errors.
 
 ## State and recovery
 
@@ -61,8 +87,9 @@ errors. A successful local reservation does not make a GitHub call atomic.
   request construction, each reservation verifies the marker and all four
   journal hashes under the same lock used to persist the intent. The intent
   is synced immediately **before** HTTP dispatch, its acknowledgement **after**
-  success. A preflight failure consumes no retry and leaves the PR eligible
-  for fresh inspection. A timeout, lost response or crash between intent and ACK
+  success. An initial preflight failure consumes no round; a later preflight
+  failure leaves unsent frozen members eligible for fresh inspection. A
+  timeout, lost response or crash between intent and ACK
   leaves `confirmed: false` and permanently quarantines **that PR**
   across modes, restarts and new heads. Other PRs continue. This trades
   automatic recovery for not posting the same write twice.
@@ -70,6 +97,14 @@ errors. A successful local reservation does not make a GitHub call atomic.
   (for a retry) run/attempt with GitHub. Finish that PR manually, or leave it
   open for a maintainer. There is no automatic replay or intent-clear command.
   Do not delete a journal to unstick a PR.
+- Existing v1 journals remain readable. Each legacy `retry` intent consumes a
+  singleton round. A `retry-round` intent stores its frozen `members` and the
+  first run/attempt **in the same checkpoint**; each `retry-member` records one
+  additional POST from that round. Restart resumes only acknowledged partial
+  rounds, not ambiguous writes. To roll back policy, **keep this binary and
+  its journals** and disable workflow-failure retries, or switch to `observe`.
+  An older writer rejects the new actions/fields; never restore a pre-round
+  journal or start with an empty volume to make a downgrade work.
 - New maintainer comment reservations are recorded as `rebase-as-maintainer`.
   Existing `rebase` records still mean installation comments. For rollback use
   this binary without `--maintainer-rebase`, or switch to observation. Older
