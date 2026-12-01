@@ -564,6 +564,60 @@ func TestStalledRebaseYieldsQueueAndNeverRepeatsPair(t *testing.T) {
 	hub.want(t, r, "rebase:3", "merge:2", "rebase:3", "rebase:3")
 }
 
+func TestRecoverStalledInstallationRebaseOnce(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy-confirmed-%v", confirmed), func(t *testing.T) {
+			r, hub, dir := Repositories[1], newHub(), stateDir(t)
+			s := ready(8)
+			s.Behind, s.CI = true, "pending"
+			hub.add(r, 1, s)
+			now := time.Unix(1_800_000_000, 0)
+			open := func() *Engine {
+				e := openTestEngine(t, dir, hub, "merge", all(r))
+				e.now = func() time.Time { return now }
+				return e
+			}
+			legacy := open()
+			if confirmed {
+				pass(t, legacy)
+			} else {
+				hub.onWrite = func(context.Context, call) error { return errors.New("lost response") }
+				if err := legacy.Pass(t.Context()); err == nil {
+					t.Fatal("expected an ambiguous command dispatch")
+				}
+				hub.onWrite = nil
+			}
+			legacy.Close()
+			hub.want(t, r, "rebase:8")
+
+			s.MaintainerRebase = true
+			hub.update(r, s)
+			e := open()
+			now = now.Add(10*time.Minute - time.Nanosecond)
+			pass(t, e)
+			hub.want(t, r, "rebase:8")
+			now = now.Add(time.Nanosecond)
+			pass(t, e)
+			if !confirmed {
+				hub.want(t, r, "rebase:8") // Never replay an outcome-unknown legacy write.
+				return
+			}
+			hub.want(t, r, "rebase:8", "rebase:8")
+			if !hub.writes(r)[1].s.MaintainerRebase {
+				t.Fatal("recovery did not use the authorized identity")
+			}
+			e.Close()
+			e = open()
+			now = now.Add(time.Hour)
+			pass(t, e)
+			s.MaintainerRebase = false
+			hub.update(r, s)
+			pass(t, e) // Switching back must not trigger a third comment.
+			hub.want(t, r, "rebase:8", "rebase:8")
+		})
+	}
+}
+
 func TestMalformedAPIResponsesDoNotAuthorizeWrites(t *testing.T) {
 	r, hub := Repositories[0], newHub()
 	for n := 1; n <= 12; n++ {

@@ -62,6 +62,7 @@ type source = func(context.Context) (string, error)
 type Policy struct {
 	AllowAutoMergeApproval bool // A review may release an existing GitHub auto-merge request.
 	AllDependabotPaths     bool // Use verified commit provenance rather than a changed-file allowlist.
+	MaintainerRebase       bool // Send only the fixed rebase command as the verified maintainer.
 }
 
 type Client struct {
@@ -77,7 +78,8 @@ type Client struct {
 var _ queue.GitHub = (*Client)(nil)
 
 // New takes token suppliers, not ambient credentials. A nil installation
-// enables public REST GETs only. The reviewer is used only to submit a review.
+// enables public REST GETs only. The delegated credential submits reviews and,
+// only with MaintainerRebase, the fixed rebase command.
 // Required contexts are exact, case-sensitive check-run names by full repo name.
 func New(installation, reviewer func(context.Context) (string, error), reviewerLogin string, required map[string][]string, policy Policy) *Client {
 	if !loginPattern.MatchString(reviewerLogin) {

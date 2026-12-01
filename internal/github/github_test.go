@@ -277,6 +277,46 @@ func TestUnconfiguredRepoCannotRebase(t *testing.T) {
 	}
 }
 
+func TestMaintainerRebaseIdentityAndReceipt(t *testing.T) {
+	user := account{ID: 10, Login: "review-user", Type: "User"}
+	for _, tc := range []struct {
+		name, permission string
+		member, author   account
+		noCredential     bool
+		post, success    bool
+	}{
+		{"push", "write", user, user, false, true, true},
+		{"admin", "admin", user, user, false, true, true},
+		{"read only", "read", user, user, false, false, false},
+		{"missing member", "write", account{}, user, false, false, false},
+		{"missing credential", "admin", user, user, true, false, false},
+		{"wrong receipt", "write", user, account{ID: 11, Login: "unrelated", Type: "User"}, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			f.diverged()
+			f.delegatedRebase, f.commentAuthor = true, tc.author
+			f.routes["/collaborators/review-user/permission"] = obj{"permission": tc.permission, "user": tc.member}
+			c := f.client(t, true, "build")
+			c.policy.MaintainerRebase = true
+			if tc.noCredential {
+				c.reviewer = nil
+			}
+			// Inspect again before the write; no permission or credential failure
+			// may reserve a command or silently fall back to the installation.
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reserved := false
+			err = c.Rebase(t.Context(), testRepo, s, func() error { reserved = true; return nil })
+			if (err == nil) != tc.success || reserved != tc.post || (f.writes.Load() == 1) != tc.post || (f.reviewerRequests.Load() == 1) != tc.post {
+				t.Fatalf("error=%v, reserved=%v, writes=%d, delegated calls=%d", err, reserved, f.writes.Load(), f.reviewerRequests.Load())
+			}
+		})
+	}
+}
+
 func TestExistingAutomationReviewIsNotResubmitted(t *testing.T) {
 	f := newFixture()
 	f.opinion["body"] = "<!-- dependabot-queue:automated-approval:v1 -->"

@@ -42,14 +42,17 @@ func (s *optionalString) UnmarshalJSON(b []byte) error {
 
 // FromEnv reads only QUEUE_AUTH_CONFIG, a path to a non-secret config file.
 // With no config, observe returns two nil providers for anonymous reads.
-// Never use reviewer for general API calls: it is for submitting an approval only.
-func FromEnv(mode string, logger *slog.Logger) (installation func(context.Context) (string, error), reviewer func(context.Context) (string, error), reviewerLogin string, err error) {
+// The delegated credential is for approvals and, if opted in, the fixed rebase comment.
+func FromEnv(mode string, maintainerRebase bool, logger *slog.Logger) (installation func(context.Context) (string, error), reviewer func(context.Context) (string, error), reviewerLogin string, err error) {
 	c := newClient(nil)
 	c.log = logger
-	return c.providers(mode, os.Getenv("QUEUE_AUTH_CONFIG"))
+	return c.providers(mode, os.Getenv("QUEUE_AUTH_CONFIG"), maintainerRebase)
 }
 
-func (c client) providers(mode, path string) (func(context.Context) (string, error), func(context.Context) (string, error), string, error) {
+func (c client) providers(mode, path string, maintainerRebase bool) (func(context.Context) (string, error), func(context.Context) (string, error), string, error) {
+	if maintainerRebase && mode != "merge" {
+		return nil, nil, "", errors.New("maintainer rebase requires merge mode")
+	}
 	switch mode {
 	case "observe":
 		if path == "" {
@@ -69,7 +72,7 @@ func (c client) providers(mode, path string) (func(context.Context) (string, err
 	if _, err := readKey(cfg.PrivateKeyFile); err != nil {
 		return nil, nil, "", err
 	}
-	src := &installSource{c: c, cfg: cfg, mode: mode, gate: make(chan struct{}, 1)}
+	src := &installSource{c: c, cfg: cfg, mode: mode, maintainerRebase: maintainerRebase, gate: make(chan struct{}, 1)}
 	if mode == "observe" {
 		return src.token, nil, "", nil
 	}
@@ -80,7 +83,7 @@ func (c client) providers(mode, path string) (func(context.Context) (string, err
 		return nil, nil, "", err
 	}
 	review := func(ctx context.Context) (string, error) {
-		// Reopen on every approval: a CSI rotation can replace the directory
+		// Reopen on every delegated action: a CSI rotation can replace the directory
 		// symlink, and exchanging a refresh token invalidates the old access token.
 		a, err := c.readReviewer(cfg.ReviewerTokenFile)
 		if err != nil {

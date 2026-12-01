@@ -29,8 +29,13 @@ subsequent polls so a fix or a human rerun on the same head can recover.
 Pending CI on the active candidate waits, without delaying other repositories.
 A green PR needing another maintainer or an unmet merge requirement yields.
 
-In merge mode a behind/conflicting PR or missing expected CI gets at most one
-rebase request per exact head/base pair. A transient failure gets at most two
+In merge mode a behind/conflicting PR or missing expected CI gets one rebase
+request per exact head/base pair. When upgrading to `--maintainer-rebase`, a
+confirmed installation-authored request still stalled after 10 minutes may get
+one replacement with the authorized maintainer identity. A maintainer request
+is never repeated for that pair, even after restart or disabling the flag.
+GitHub accepting a comment does not mean Dependabot accepted the command:
+look for a new head, fresh checks or a Dependabot reply. A transient failure gets at most two
 worker reruns over the PR's lifetime, including across head/base changes,
 temporary disappearance and restarts. A run ID/attempt is never rerun twice.
 An unchanged rebase or rerun result waits **10 minutes** from reservation,
@@ -65,6 +70,11 @@ errors. A successful local reservation does not make a GitHub call atomic.
   (for a retry) run/attempt with GitHub. Finish that PR manually, or leave it
   open for a maintainer. There is no automatic replay or intent-clear command.
   Do not delete a journal to unstick a PR.
+- New maintainer comment reservations are recorded as `rebase-as-maintainer`.
+  Existing `rebase` records still mean installation comments. For rollback use
+  this binary without `--maintainer-rebase`, or switch to observation. Older
+  binaries do not understand the new action and refuse to open such journals;
+  never discard or edit the history to make an older writer start.
 - Damaged, missing, mismatched, unexpectedly changed or nonprivate state
   prevents startup or latches **all** further write reservations off in that
   process. An adapter that reuses a reservation callback or reports success

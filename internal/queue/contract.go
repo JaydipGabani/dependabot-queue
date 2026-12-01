@@ -29,6 +29,7 @@ type State struct {
 	RunAttempt       int
 	ReviewDecision   string // APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED or empty
 	AutoMergeMethod  string // GitHub's existing SQUASH, MERGE or REBASE request; empty if unset.
+	MaintainerRebase bool   // Configured rebase commenter, never derived from PR content.
 	OwnApproval      bool   // currently effective automated review on this head by expected user
 	MergeReady       bool   // GitHub reports a clean PR; never bypass rules or a merge queue
 }

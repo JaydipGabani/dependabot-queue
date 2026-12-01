@@ -15,7 +15,7 @@ Observation reports every selected candidate, including those behind a waiting P
 | Situation | Behavior in `merge` mode |
 | --- | --- |
 | Wrong bot ID, fork, non-`master` base, or unverified/human commits | Skip regardless of file policy; never check out or execute PR code. |
-| Behind/conflicting branch or expected checks missing | Request one `@dependabot rebase` for this head/base. Evaluate the new head from scratch. |
+| Behind/conflicting branch or expected checks missing | Request `@dependabot rebase` for this head/base. A posted comment is not a successful rebase. Reinspect the head, base and checks before approving. |
 | Failed CI | Retry only proven runner-acquisition failures, at most twice per PR across rebases and restarts. Other failures require human investigation. |
 | Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
 | GitHub auto-merge is already enabled | Approve the eligible green head and let GitHub finish with the **existing** squash, merge, or rebase method. Never submit a competing direct merge. |
@@ -192,6 +192,15 @@ the **same** worker and release image. The overlay selects all eligible PRs and 
 enables `--all-dependabot-paths`; omit that flag to retain the narrow default. Its one replica
 and `Recreate` strategy are unchanged. To return to approvals without losing the journal,
 reapply the standing approval worker configuration above.
+
+The overlay also selects `--maintainer-rebase`: Dependabot may reject an installation
+bot's `@dependabot rebase` command even though GitHub accepted the comment. In this
+mode the worker checks the configured maintainer's repository push permission,
+posts that **exact** command with the verified delegated identity, and verifies the
+returned comment author. CI reruns and merges still use the installation. A previously
+confirmed installation comment with no progress for 10 minutes can be followed by
+one maintainer comment for the same head/base. An ambiguous write is never replayed.
+See the [journal and rollback rules](internal/queue/README.md#state-and-recovery).
 
 ```sh
 kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \

@@ -95,12 +95,12 @@ func TestFromEnvNoAmbientTokens(t *testing.T) {
 	t.Setenv("GH_TOKEN", synthetic("ghp_", "ambient"))
 	t.Setenv("GITHUB_TOKEN", synthetic("ghs_", "ambient"))
 	t.Setenv("QUEUE_AUTH_CONFIG", "")
-	i, r, l, err := FromEnv("observe", nil)
+	i, r, l, err := FromEnv("observe", false, nil)
 	if err != nil || i != nil || r != nil || l != "" {
 		t.Fatal("anonymous observe must return nil providers")
 	}
 	for _, mode := range []string{"merge", "approve", "other", ""} {
-		if i, r, _, err := FromEnv(mode, nil); err == nil || i != nil || r != nil {
+		if i, r, _, err := FromEnv(mode, false, nil); err == nil || i != nil || r != nil {
 			t.Fatal("unexpected ambient or partial credentials")
 		}
 	}
@@ -109,16 +109,16 @@ func TestFromEnvNoAmbientTokens(t *testing.T) {
 	if err := os.Remove(cfg.ReviewerTokenFile); err != nil {
 		t.Fatal(err)
 	}
-	if i, r, _, err = FromEnv("observe", nil); err != nil || i == nil || r != nil {
+	if i, r, _, err = FromEnv("observe", false, nil); err != nil || i == nil || r != nil {
 		t.Fatal("configured observation should not require reviewer secrets")
 	}
-	if i, r, _, err = FromEnv("approve", nil); err == nil || i != nil || r != nil {
+	if i, r, _, err = FromEnv("approve", false, nil); err == nil || i != nil || r != nil {
 		t.Fatal("missing reviewer must fail startup in approve")
 	}
 	if err := os.Remove(cfg.PrivateKeyFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err = FromEnv("observe", nil); err == nil {
+	if _, _, _, err = FromEnv("observe", false, nil); err == nil {
 		t.Fatal("broken configured installation must not fall back to anonymous")
 	}
 }
@@ -150,11 +150,18 @@ func checkJWT(t *testing.T, header string, pub *rsa.PublicKey, now time.Time) {
 func TestInstallationGrantAndKeyRotation(t *testing.T) {
 	now := time.Now().UTC()
 	path, cfg, pub := setupProvider(t, now)
-	for _, mode := range []string{"observe", "approve", "merge"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode       string
+		maintainerRebase bool
+	}{{"observe", "observe", false}, {"approve", "approve", false}, {"merge", "merge", false}, {"delegated-rebase", "merge", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := tc.mode
 			want := map[string]string{"contents": "read", "pull_requests": "read", "checks": "read", "actions": "read", "statuses": "read"}
 			if mode == "merge" {
 				want["contents"], want["pull_requests"], want["actions"] = "write", "write", "write"
+				if tc.maintainerRebase {
+					want["pull_requests"] = "read"
+				}
 			}
 			repos := []string{"gatekeeper", "gatekeeper-library", "cert-controller", "frameworks"}
 			n := 0
@@ -211,7 +218,7 @@ func TestInstallationGrantAndKeyRotation(t *testing.T) {
 				json.NewEncoder(w).Encode(grant)
 			})
 			c.now = func() time.Time { return now }
-			i, r, _, err := c.providers(mode, path)
+			i, r, _, err := c.providers(mode, path, tc.maintainerRebase)
 			if err != nil || i == nil || (r != nil) != (mode != "observe") {
 				t.Fatalf("unexpected providers: %v", err)
 			}
@@ -256,7 +263,7 @@ func TestConcurrentInstallationRefresh(t *testing.T) {
 				{"full_name": "open-policy-agent/frameworks"}, {"full_name": "open-policy-agent/cert-controller"}},
 		})
 	})
-	i, _, _, err := c.providers("observe", path)
+	i, _, _, err := c.providers("observe", path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +300,7 @@ func TestReviewerVerifiesExactUserAndReloads(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]string{"login": user, "type": kind})
 	})
 	c.now = func() time.Time { return now }
-	_, review, login, err := c.providers("approve", path)
+	_, review, login, err := c.providers("approve", path, false)
 	if err != nil || login != cfg.ReviewerLogin {
 		t.Fatalf("reviewer config: %v", err)
 	}

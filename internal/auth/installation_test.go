@@ -17,7 +17,7 @@ func TestMalformedExplicitInstallationID(t *testing.T) {
 	c := testClient(func(http.ResponseWriter, *http.Request) { t.Fatal("configuration made a network request") })
 	for _, id := range []any{nil, "", "0", "-1", "+456", "0456", "456 ", "9223372036854775808", "1/access_tokens", 456, false} {
 		putJSON(t, path, map[string]any{"app_id": cfg.AppID, "private_key_file": cfg.PrivateKeyFile, "installation_id": id})
-		if i, r, _, err := c.providers("observe", path); err == nil || i != nil || r != nil {
+		if i, r, _, err := c.providers("observe", path, false); err == nil || i != nil || r != nil {
 			t.Fatal("malformed explicit installation ID accepted")
 		}
 	}
@@ -98,7 +98,7 @@ func TestInstallationDiscoveryAndScopeProof(t *testing.T) {
 	c.now = func() time.Time { return now }
 	var receipt bytes.Buffer
 	c.log = slog.New(slog.NewJSONHandler(&receipt, nil))
-	token, reviewer, _, err := c.providers("observe", path)
+	token, reviewer, _, err := c.providers("observe", path, false)
 	if err != nil || reviewer != nil || len(calls) != 0 {
 		t.Fatalf("configured observation failed local startup: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestUnverifiedInstallationNeverMints(t *testing.T) {
 				}
 				json.NewEncoder(w).Encode(rec)
 			})
-			token, _, _, err := c.providers("observe", path)
+			token, _, _, err := c.providers("observe", path, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,7 +228,7 @@ func TestMissingMintRepositoriesRequiresCompleteProof(t *testing.T) {
 				}
 			})
 			c.now = func() time.Time { return clock }
-			token, _, _, err := c.providers("observe", path)
+			token, _, _, err := c.providers("observe", path, false)
 			if err != nil {
 				t.Fatal(err)
 			}

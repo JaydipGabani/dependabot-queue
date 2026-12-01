@@ -188,7 +188,7 @@ func (c *Client) Inspect(ctx context.Context, repo string, number int) (queue.St
 }
 
 func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot, error) {
-	s := snapshot{State: queue.State{Number: number, CI: "missing"}}
+	s := snapshot{State: queue.State{Number: number, CI: "missing", MaintainerRebase: c.policy.MaintainerRebase}}
 	r, err := c.reader(ctx, repo)
 	if err != nil || number < 1 || number > 1<<31-1 {
 		return s, errPolicy

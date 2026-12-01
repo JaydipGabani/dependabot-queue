@@ -38,17 +38,39 @@ func (c *Client) Rebase(ctx context.Context, repo string, prior queue.State, bef
 	if err != nil {
 		return err
 	}
-	if s.CI == "failed" || (!s.Behind && !s.Conflict && s.CI != "missing") {
+	if s.MaintainerRebase != prior.MaintainerRebase || s.CI == "failed" || (!s.Behind && !s.Conflict && s.CI != "missing") {
 		return errPolicy
+	}
+	commenter := c.installation
+	var maintainer account
+	if c.policy.MaintainerRebase {
+		if c.reviewer == nil || c.reviewerLogin == "" {
+			return errors.New("maintainer rebase requires a configured delegated identity")
+		}
+		var grant struct {
+			Permission string
+			User       account
+		}
+		_, err := c.request(ctx, http.MethodGet, "/repos/"+repo+"/collaborators/"+c.reviewerLogin+"/permission",
+			c.installation, nil, &grant, http.StatusOK, nil)
+		if err != nil {
+			return err
+		}
+		if grant.User.ID <= 0 || grant.User.Login != c.reviewerLogin || grant.User.Type != "User" ||
+			(grant.Permission != "write" && grant.Permission != "maintain" && grant.Permission != "admin") {
+			return errors.New("maintainer rebase requires verified push access on the target repository")
+		}
+		maintainer, commenter = grant.User, c.reviewer
 	}
 	const command = "@dependabot rebase"
 	var result struct {
 		ID   int64
 		Body string
+		User account
 	}
-	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/issues/"+strconv.Itoa(s.Number)+"/comments", c.installation,
+	_, err = c.request(ctx, http.MethodPost, "/repos/"+repo+"/issues/"+strconv.Itoa(s.Number)+"/comments", commenter,
 		map[string]string{"body": command}, &result, http.StatusCreated, beforeWrite)
-	if err == nil && (result.ID <= 0 || result.Body != command) {
+	if err == nil && (result.ID <= 0 || result.Body != command || (c.policy.MaintainerRebase && result.User != maintainer)) {
 		return errInvalid
 	}
 	return err

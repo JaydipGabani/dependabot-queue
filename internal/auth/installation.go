@@ -65,11 +65,12 @@ func appJWT(path, appID string, now time.Time) (string, error) {
 }
 
 type installSource struct {
-	c      client
-	cfg    config
-	mode   string
-	gate   chan struct{} // only the holder may examine or replace cached
-	cached access
+	c                client
+	cfg              config
+	mode             string
+	maintainerRebase bool
+	gate             chan struct{} // only the holder may examine or replace cached
+	cached           access
 }
 
 func (s *installSource) installationID(ctx context.Context, jwt string) (string, error) {
@@ -144,9 +145,11 @@ func (s *installSource) token(ctx context.Context) (string, error) {
 		"contents": "read", "pull_requests": "read", "checks": "read", "actions": "read", "statuses": "read",
 	}
 	if s.mode == "merge" {
-		perms["actions"] = "write"       // rerun failed jobs
-		perms["pull_requests"] = "write" // @dependabot rebase PR comment; no Issues grant
-		perms["contents"] = "write"      // squash merge
+		perms["actions"] = "write" // rerun failed jobs
+		if !s.maintainerRebase {
+			perms["pull_requests"] = "write" // installation-authored rebase comment
+		}
+		perms["contents"] = "write" // squash merge
 	}
 	body, err := json.Marshal(map[string]any{"repositories": repos, "permissions": perms})
 	if err != nil {

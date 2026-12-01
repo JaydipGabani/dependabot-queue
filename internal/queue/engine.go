@@ -192,6 +192,9 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 		now := e.now().UTC()
 		d := decide(e.mode, s, h, now)
 		l = l.With("head", s.Head, "base", s.Base, "ci", s.CI)
+		if s.Behind || s.Conflict {
+			l = l.With("behind", s.Behind, "conflict", s.Conflict)
+		}
 		if s.AutoMergeMethod != "" {
 			l = l.With("auto_merge_method", s.AutoMergeMethod)
 		}
@@ -227,6 +230,9 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 			// A preflight failure can be re-inspected; an unknown outcome
 			// quarantines this PR, not its entire repository.
 			continue
+		}
+		if d.kind == rebase {
+			l.Info("rebase comment posted", "maintainer_rebase", s.MaintainerRebase)
 		}
 		if d.kind == merge || (d.kind == approve && e.mode == "approve") {
 			// Never prefetch the next snapshot. A merge may have changed its base.
@@ -275,6 +281,9 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) e
 			return reserveErr
 		}
 		r := record{Action: kind, Head: s.Head, Base: s.Base, At: e.now().UTC()}
+		if kind == rebase && s.MaintainerRebase {
+			r.Action = maintainerRebase
+		}
 		if kind == retry {
 			r.RunID, r.Attempt = s.RunID, s.RunAttempt
 		}

@@ -8,13 +8,16 @@ import (
 type action string
 
 const (
-	skip    action = "skip"
-	manual  action = "manual"
-	wait    action = "wait"
-	rebase  action = "rebase"
-	retry   action = "retry"
-	approve action = "approve"
-	merge   action = "merge"
+	skip   action = "skip"
+	manual action = "manual"
+	wait   action = "wait"
+	rebase action = "rebase"
+	// Journal identity of the command; an installation comment and a user
+	// comment are different to Dependabot even when their bodies are identical.
+	maintainerRebase action = "rebase-as-maintainer"
+	retry            action = "retry"
+	approve          action = "approve"
+	merge            action = "merge"
 
 	maxRetries = 2
 	settleTime = 10 * time.Minute
@@ -71,7 +74,7 @@ func decide(mode string, s State, h history, now time.Time) decision {
 	if !s.Eligible {
 		return decision{skip, "ineligible"}
 	}
-	var rebased, retried *record
+	var rebased, legacyRebase, retried *record
 	var reviewed bool
 	var retries int
 	for i := range h.Writes {
@@ -85,6 +88,10 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		case approve:
 			reviewed = reviewed || r.Head == s.Head
 		case rebase:
+			if r.Head == s.Head && r.Base == s.Base {
+				legacyRebase = r
+			}
+		case maintainerRebase:
 			if r.Head == s.Head && r.Base == s.Base {
 				rebased = r
 			}
@@ -110,6 +117,12 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		}
 		if rebased != nil {
 			return awaiting(*rebased, now)
+		}
+		if legacyRebase != nil {
+			if !s.MaintainerRebase || now.Before(legacyRebase.At.Add(settleTime)) {
+				return awaiting(*legacyRebase, now)
+			}
+			return decision{rebase, "stalled installation comment; request once as the maintainer"}
 		}
 		return decision{rebase, "behind, conflicting or missing expected checks"}
 	case s.CI == "transient":
@@ -147,7 +160,14 @@ func decide(mode string, s State, h history, now time.Time) decision {
 
 func awaiting(r record, now time.Time) decision {
 	// An unchanged response (or a clock rollback) must not wedge the queue.
-	if age := now.Sub(r.At); age >= 0 && age < settleTime {
+	age := now.Sub(r.At)
+	if r.Action == rebase || r.Action == maintainerRebase {
+		if age >= 0 && age < settleTime {
+			return decision{wait, "rebase comment posted; awaiting a head or check change"}
+		}
+		return decision{manual, "rebase comment posted without observed progress; check Dependabot's reply"}
+	}
+	if age >= 0 && age < settleTime {
 		return decision{wait, "awaiting result of " + string(r.Action)}
 	}
 	return decision{manual, "unchanged after " + string(r.Action) + "; will not repeat"}

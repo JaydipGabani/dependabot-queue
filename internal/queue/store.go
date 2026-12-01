@@ -225,7 +225,7 @@ func decodeJournal(raw []byte, repo string) (*journal, error) {
 				return nil, errors.New("invalid write intent")
 			}
 			switch r.Action {
-			case rebase, approve, merge:
+			case rebase, maintainerRebase, approve, merge:
 			case retry:
 				retries++
 				if r.RunID <= 0 || r.Attempt <= 0 || retries > maxRetries {

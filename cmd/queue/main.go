@@ -102,6 +102,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	candidates := fs.String("candidates", "", "comma-separated owner/repo#number entries; limits the pilot")
 	all := fs.Bool("all-eligible", false, "explicitly process all eligible PRs within the four repositories")
 	allPaths := fs.Bool("all-dependabot-paths", false, "allow any changed path on a verified Dependabot-only PR")
+	maintainerRebase := fs.Bool("maintainer-rebase", false, "post the fixed Dependabot rebase command as the verified maintainer (merge only)")
 	state := fs.String("state", "/state", "private state directory; persistent storage required for writes")
 	interval := fs.Duration("interval", 0, "time between passes; default 1m authenticated, 2h anonymous")
 	once := fs.Bool("once", false, "perform one pass then exit")
@@ -111,6 +112,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if fs.NArg() != 0 || *state == "" || *interval < 0 || (*interval != 0 && *interval < 15*time.Second) {
 		return errors.New("invalid arguments or polling interval")
+	}
+	if *maintainerRebase && *mode != "merge" {
+		return errors.New("--maintainer-rebase requires merge mode")
 	}
 	pilot, err := selection(*mode, *candidates, *all)
 	if err != nil {
@@ -133,7 +137,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(out, nil))
-	inst, reviewer, login, err := auth.FromEnv(*mode, log)
+	inst, reviewer, login, err := auth.FromEnv(*mode, *maintainerRebase, log)
 	if err != nil {
 		return err
 	}
@@ -146,13 +150,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if inst == nil && !*once && *interval < time.Hour {
 		return errors.New("anonymous polling requires at least 1h between passes; use a read-only installation token for minute polling")
 	}
-	client := github.New(inst, reviewer, login, req, github.Policy{AllowAutoMergeApproval: *mode == "merge", AllDependabotPaths: *allPaths})
+	client := github.New(inst, reviewer, login, req, github.Policy{AllowAutoMergeApproval: *mode == "merge", AllDependabotPaths: *allPaths, MaintainerRebase: *maintainerRebase})
 	engine, err := queue.Open(*state, client, *mode, log, pilot)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths)
+	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths, "maintainer_rebase", *maintainerRebase)
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		err = engine.Pass(passCtx)

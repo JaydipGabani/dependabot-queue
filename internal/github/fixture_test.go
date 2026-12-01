@@ -37,6 +37,8 @@ type fixture struct {
 	opinion, rollup, check, job obj
 	writes, reviewerRequests    atomic.Int32
 	mergeStatus                 int
+	delegatedRebase             bool
+	commentAuthor               account
 }
 
 func newFixture() *fixture {
@@ -128,7 +130,7 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 		wantAuth := ""
 		if authenticated {
 			wantAuth = "Bearer fixture-installation"
-			if path == "/pulls/7/reviews" && req.Method == "POST" {
+			if req.Method == "POST" && (path == "/pulls/7/reviews" || (f.delegatedRebase && path == "/issues/7/comments")) {
 				wantAuth = "Bearer fixture-reviewer"
 			}
 		}
@@ -183,7 +185,7 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 			}
 		case "POST /issues/7/comments":
 			want = map[string]string{"body": "@dependabot rebase"}
-			result, code = obj{"id": 10, "body": "@dependabot rebase"}, 201
+			result, code = obj{"id": 10, "body": "@dependabot rebase", "user": f.commentAuthor}, 201
 		case "POST /actions/runs/42/rerun-failed-jobs":
 			code = 201
 		default:
