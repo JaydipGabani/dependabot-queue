@@ -12,6 +12,9 @@
 // base advances after that read, GitHub enforces the repository's merge rules.
 // Rebase and retry have no atomic revision precondition; the caller owns
 // deduplication and retry budgets, including ambiguous outcomes after a write.
+// RetryFailedCI proves at most 32 distinct attempts using at most 96 extra
+// REST reads per inspection (run details, attempt jobs and outage annotations).
+// Before reserving one failed-jobs POST it rechecks the selected run once more.
 //
 // A rate limit pauses new requests across all workers, without replaying the
 // request or discarding a successful response that used the last quota unit.

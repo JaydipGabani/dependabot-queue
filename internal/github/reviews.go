@@ -169,27 +169,42 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	if err := json.Unmarshal(d.Commits.Nodes[0].Commit.StatusCheckRollup, &rollup); err != nil {
 		return errInvalid
 	}
+	s.Behind = s.Behind || d.MergeStateStatus == "BEHIND"
+	s.Conflict = s.Conflict || d.MergeStateStatus == "DIRTY" || d.Mergeable == "CONFLICTING"
 	switch {
 	case rollup == nil:
 		// A null rollup does not prove an expected job absent (or clear a
 		// red REST check). Only a complete head-bound check listing can.
-		if s.CI == "green" || s.CI == "transient" {
-			s.CI = "pending"
+		if s.CI == "green" || s.CI == "transient" || len(s.FailedRuns) != 0 {
+			s.CI, s.FailedRuns = "pending", nil
 		}
 	case rollup.State == "PENDING" || rollup.State == "EXPECTED":
 		if s.CI != "failed" && !(rollup.State == "EXPECTED" && s.CI == "missing") {
 			s.CI = "pending"
 		}
+		if rollup.State == "EXPECTED" {
+			s.FailedRuns = nil
+		}
 	case rollup.State == "ERROR" || rollup.State == "FAILURE":
-		if s.CI != "transient" {
-			s.CI = "failed"
+		// FAILURE may describe precisely the REST-proven jobs, even while
+		// their siblings are rerunning. ERROR is not an ordinary job failure.
+		if s.CI != "transient" && !(rollup.State == "FAILURE" && r.policy.RetryFailedCI && !s.Behind && !s.Conflict &&
+			(s.CI == "pending" || s.CI == "retryable")) {
+			s.CI, s.FailedRuns = "failed", nil
 		}
 	case rollup.State != "SUCCESS":
 		return errInvalid
+	case len(s.FailedRuns) != 0:
+		s.CI, s.FailedRuns = "pending", nil // Contradictory snapshots; wait for convergence.
 	}
-	s.Behind = s.Behind || d.MergeStateStatus == "BEHIND"
-	s.Conflict = s.Conflict || d.MergeStateStatus == "DIRTY" || d.Mergeable == "CONFLICTING"
-	s.gateCI(d.Mergeable == "MERGEABLE", d.MergeStateStatus == "CLEAN" || d.MergeStateStatus == "BLOCKED")
+	known := d.Mergeable == "MERGEABLE"
+	if len(s.FailedRuns) != 0 {
+		known = known && (d.MergeStateStatus == "CLEAN" || d.MergeStateStatus == "BLOCKED" || d.MergeStateStatus == "UNSTABLE" || d.MergeStateStatus == "HAS_HOOKS")
+		if !s.Eligible {
+			s.CI, s.FailedRuns = "failed", nil
+		}
+	}
+	s.gateCI(known, d.MergeStateStatus == "CLEAN" || d.MergeStateStatus == "BLOCKED")
 	if s.CI != "transient" {
 		s.RunID, s.RunAttempt = 0, 0
 	}

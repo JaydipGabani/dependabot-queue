@@ -186,7 +186,10 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 		case "POST /issues/7/comments":
 			want = map[string]string{"body": "@dependabot rebase"}
 			result, code = obj{"id": 10, "body": "@dependabot rebase", "user": f.commentAuthor}, 201
-		case "POST /actions/runs/42/rerun-failed-jobs":
+		case "POST /actions/runs/42/rerun-failed-jobs", "POST /actions/runs/17/rerun-failed-jobs":
+			if req.ContentLength != 0 {
+				t.Error("failed-jobs rerun must not include a payload")
+			}
 			code = 201
 		default:
 			t.Errorf("unexpected fixture mutation: %s %s", req.Method, path)
