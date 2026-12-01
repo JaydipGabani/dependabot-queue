@@ -188,8 +188,9 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	case rollup.State == "ERROR" || rollup.State == "FAILURE":
 		// FAILURE may describe precisely the REST-proven jobs, even while
 		// their siblings are rerunning. ERROR is not an ordinary job failure.
-		if s.CI != "transient" && !(rollup.State == "FAILURE" && r.policy.RetryFailedCI && !s.Behind && !s.Conflict &&
-			(s.CI == "pending" || s.CI == "retryable")) {
+		verifiedFailure := s.CI == "stale" || s.CI == "retryable" ||
+			(s.CI == "pending" && (len(s.FailedRuns) != 0 || (!s.Behind && !s.Conflict)))
+		if s.CI != "transient" && !(rollup.State == "FAILURE" && r.policy.RetryFailedCI && verifiedFailure) {
 			s.CI, s.FailedRuns = "failed", nil
 		}
 	case rollup.State != "SUCCESS":

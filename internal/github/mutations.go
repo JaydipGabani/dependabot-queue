@@ -91,20 +91,13 @@ func (c *Client) Retry(ctx context.Context, repo string, prior queue.State, befo
 		if !slices.Contains(prior.FailedRuns, target) || !slices.Contains(s.FailedRuns, target) {
 			return errPolicy
 		}
-		switch prior.CI {
-		case "retryable":
-			// The reservation can freeze this whole plan. Nothing may have
-			// joined, disappeared, advanced an attempt, or started running.
-			if s.CI != "retryable" || !slices.Equal(prior.FailedRuns, s.FailedRuns) {
+		if prior.RetryContinuation {
+			// A sibling can start between the scheduler's read and this preflight.
+			if (prior.CI != "pending" && prior.CI != "retryable") || (s.CI != "pending" && s.CI != "retryable") {
 				return errPolicy
 			}
-		case "pending":
-			// Only the queue can select a frozen member during pending CI.
-			// Other members can progress without invalidating this exact one.
-			if s.CI != "pending" && s.CI != "retryable" {
-				return errPolicy
-			}
-		default:
+		} else if prior.CI != "retryable" || s.CI != "retryable" || !slices.Equal(prior.FailedRuns, s.FailedRuns) {
+			// An opening reservation freezes a complete, still-settled plan.
 			return errPolicy
 		}
 		// Completing the other proofs and the GraphQL bookend can take many

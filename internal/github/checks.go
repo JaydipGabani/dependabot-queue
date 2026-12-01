@@ -112,7 +112,7 @@ func (c check) run(repo string) runKey {
 	return runKey{n, c.Suite.ID}
 }
 
-func (r reader) checkCI(p pull, s *snapshot) error {
+func (r reader) checkCI(p pull, s *snapshot, ancestor string) error {
 	required := map[string]bool{}
 	missing, unsuitable := len(r.required[r.repo]) == 0, false
 	for _, name := range r.required[r.repo] {
@@ -217,7 +217,8 @@ func (r reader) checkCI(p pull, s *snapshot) error {
 			// original pagination limits (jobs plus each job's annotations).
 			proof.readsLeft = 1 + (1+8)*maxPages
 		} else if s.Behind || s.Conflict {
-			return nil
+			// A proven failure on the old base can justify a rebase, never a rerun.
+			proof.historicalBase = ancestor
 		}
 		var verified []queue.RunAttempt
 		runs := map[int64]workflowRun{}

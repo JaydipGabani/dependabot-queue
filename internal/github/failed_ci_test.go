@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +111,10 @@ func TestFailedWorkflowRound(t *testing.T) {
 				s = remaining
 			}
 			s.RunID, s.RunAttempt = 42, 1
+			if c.Retry(t.Context(), testRepo, s, unexpectedReservation(t)) == nil {
+				t.Fatal("pending evidence started a new round")
+			}
+			s.RetryContinuation = true
 			if err := c.Retry(t.Context(), testRepo, s, allowWrite); err != nil {
 				t.Fatal(err)
 			}
@@ -395,5 +400,59 @@ func TestFailedWorkflowRechecksSelectedRunAfterGraphQL(t *testing.T) {
 	})
 	if err := c.Retry(t.Context(), testRepo, s, unexpectedReservation(t)); !errors.Is(err, errPolicy) || f.writes.Load() != 0 {
 		t.Fatalf("retried superseded target: %v, %d writes", err, f.writes.Load())
+	}
+}
+
+func TestRoundDrainsWhenSiblingStartsBetweenSnapshotAndPreflight(t *testing.T) {
+	f := newFixture()
+	f.failedWorkflow(17, 170, 1, "push", "cancelled", attemptJob(17, 1, 117, "Unit test", "cancelled"))
+	f.failedWorkflow(42, 420, 1, "pull_request", "cancelled", attemptJob(42, 1, 142, "Unit test", "cancelled"))
+	f.routes["/pulls"] = []obj{f.pr}
+	c := retryClient(t, f, "Unit test", "DCO")
+	transport := c.http.Transport
+	var posts []string
+	advanced := false
+	c.http.Transport = dispatchTransport(func(req *http.Request) (*http.Response, error) {
+		resp, err := transport.RoundTrip(req)
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/rerun-failed-jobs") {
+			posts = append(posts, req.URL.Path)
+		} else if len(posts) == 1 && !advanced && req.URL.Path == "/graphql" {
+			// The engine still sees the settled snapshot; its next preflight sees run 17 start.
+			run := f.routes["/actions/runs/17"].(obj)
+			run["run_attempt"], run["status"], run["conclusion"] = 2, "queued", nil
+			advanced = true
+		}
+		return resp, err
+	})
+	e := openFixtureQueue(t, filepath.Join(t.TempDir(), "journal"), c, "merge")
+	if err := e.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !advanced || !slices.Equal(posts, []string{
+		"/repos/" + testRepo + "/actions/runs/17/rerun-failed-jobs",
+		"/repos/" + testRepo + "/actions/runs/42/rerun-failed-jobs",
+	}) || f.reviewerRequests.Load() != 0 {
+		t.Fatalf("same-round POSTs: %v", posts)
+	}
+}
+
+func TestStaleVerifiedFailedHeadNeedsRebaseNotOldWorkflowRetry(t *testing.T) {
+	f := currentFailure("failure")
+	f.diverged()
+	// Another PR landed while this check was red; its workflow used the previous base.
+	f.link["base"].(obj)["sha"] = ancestor
+	f.routes["/pulls"] = []obj{f.pr}
+	c := retryClient(t, f.fixture, "Unit test", "DCO")
+	s, err := c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || !s.Behind || s.CI != "stale" || len(s.FailedRuns) != 0 || s.MergeReady {
+		t.Fatalf("unexpected stale snapshot: %+v, %v", s, err)
+	}
+	e := openFixtureQueue(t, filepath.Join(t.TempDir(), "journal"), c, "merge")
+	if err := e.Pass(t.Context()); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 0 {
+		t.Fatalf("expected one installation rebase, not manual forever: writes=%d, err=%v", f.writes.Load(), err)
+	}
+	s.RunID, s.RunAttempt = 42, 2
+	if err := c.Retry(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil {
+		t.Fatal("retried the stale workflow instead of waiting for a rebased head")
 	}
 }

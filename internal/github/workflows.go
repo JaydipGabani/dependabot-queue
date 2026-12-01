@@ -18,7 +18,8 @@ var errProofLimit = errors.New("workflow proof read limit exceeded")
 
 type workflowProof struct {
 	reader
-	readsLeft int
+	readsLeft      int
+	historicalBase string // Only for classifying failures on an already-stale branch.
 }
 
 func (r *workflowProof) get(path string, out any) (http.Header, error) {
@@ -49,7 +50,7 @@ type workflowRun struct {
 	} `json:"pull_requests"`
 }
 
-func (run workflowRun) currentPR(p pull, now time.Time) bool {
+func (run workflowRun) currentPR(p pull, now time.Time, historicalBase string) bool {
 	created, err := time.Parse(time.RFC3339, run.CreatedAt)
 	if err != nil || now.Before(created) || now.Sub(created) >= 30*24*time.Hour {
 		return false // GitHub's rerun window starts at the original run.
@@ -65,7 +66,8 @@ func (run workflowRun) currentPR(p pull, now time.Time) bool {
 	pr := run.PullRequests[0]
 	// Embedded PR refs expose repo.id but not repo.full_name.
 	return pr.Number == p.Number && pr.Head.Repo.ID == p.Head.Repo.ID && pr.Head.Ref == p.Head.Ref && pr.Head.SHA == p.Head.SHA &&
-		pr.Base.Repo.ID == p.Base.Repo.ID && pr.Base.Ref == p.Base.Ref && pr.Base.SHA == p.Base.SHA
+		pr.Base.Repo.ID == p.Base.Repo.ID && pr.Base.Ref == p.Base.Ref &&
+		(pr.Base.SHA == p.Base.SHA || (historicalBase != "" && pr.Base.SHA == historicalBase))
 }
 
 type workflowJob struct {
@@ -119,7 +121,7 @@ func (r *workflowProof) attempt(p pull, key runKey, failed []check) (attemptEvid
 	}
 	broader := r.policy.RetryFailedCI
 	if broader {
-		if !run.currentPR(p, time.Now()) {
+		if !run.currentPR(p, time.Now(), r.historicalBase) {
 			return attemptEvidence{}, nil
 		}
 		if active(run.Status) && run.Conclusion == "" {

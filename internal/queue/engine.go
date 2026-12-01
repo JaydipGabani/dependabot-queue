@@ -299,6 +299,7 @@ func (e *Engine) issueOne(ctx context.Context, repo string, s State, d decision)
 			return errors.New("queue: retry without a selected run")
 		}
 		s.RunID, s.RunAttempt = d.targets[0].ID, d.targets[0].Attempt
+		s.RetryContinuation = kind == retryMember
 		send = e.api.Retry
 	case rebase:
 		send = e.api.Rebase

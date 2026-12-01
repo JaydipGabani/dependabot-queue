@@ -28,20 +28,21 @@ const MaxRetryRuns = 32
 // State must be a fresh, internally consistent snapshot for this head and base.
 // Policy and provenance failures set Eligible=false; unknowns never imply green.
 type State struct {
-	Number           int
-	Head, Base       string
-	Eligible         bool
-	Reason           string
-	Behind, Conflict bool
-	CI               string // green, pending, missing, failed, transient or retryable
-	RunID            int64
-	RunAttempt       int
-	FailedRuns       []RunAttempt // Proven failed attempts, including while sibling checks are pending.
-	ReviewDecision   string       // APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED or empty
-	AutoMergeMethod  string       // GitHub's existing SQUASH, MERGE or REBASE request; empty if unset.
-	MaintainerRebase bool         // Configured rebase commenter, never derived from PR content.
-	OwnApproval      bool         // currently effective automated review on this head by expected user
-	MergeReady       bool         // GitHub reports a clean PR; never bypass rules or a merge queue
+	Number            int
+	Head, Base        string
+	Eligible          bool
+	Reason            string
+	Behind, Conflict  bool
+	CI                string // green, pending, missing, failed, stale, transient or retryable
+	RunID             int64
+	RunAttempt        int
+	FailedRuns        []RunAttempt // Proven failed attempts, including while sibling checks are pending.
+	RetryContinuation bool         // Set only by the scheduler for an unsent member of a durable round.
+	ReviewDecision    string       // APPROVED, REVIEW_REQUIRED, CHANGES_REQUESTED or empty
+	AutoMergeMethod   string       // GitHub's existing SQUASH, MERGE or REBASE request; empty if unset.
+	MaintainerRebase  bool         // Configured rebase commenter, never derived from PR content.
+	OwnApproval       bool         // currently effective automated review on this head by expected user
+	MergeReady        bool         // GitHub reports a clean PR; never bypass rules or a merge queue
 }
 
 type GitHub interface {

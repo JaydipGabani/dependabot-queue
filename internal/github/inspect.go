@@ -176,7 +176,8 @@ type snapshot struct {
 func (s *snapshot) gateCI(known, allowsGreen bool) {
 	stale := s.Behind || s.Conflict
 	if stale && len(s.FailedRuns) > 0 {
-		s.CI, s.FailedRuns = "failed", nil
+		// The failed jobs are verified, but rerunning them would test the old base.
+		s.CI, s.FailedRuns = "stale", nil
 	}
 	if s.CI != "failed" && ((!stale && !known) || (s.CI == "green" && (stale || !allowsGreen))) {
 		s.CI, s.RunID, s.RunAttempt, s.FailedRuns = "pending", 0, 0, nil
@@ -237,7 +238,7 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 	}
 	s.Eligible = true
 	// A change of base does not erase a genuine failure on this head.
-	if err := r.checkCI(p, &s); err != nil {
+	if err := r.checkCI(p, &s, cmp.Ancestor.SHA); err != nil {
 		return s, fmt.Errorf("head CI: %w", err)
 	}
 	knownMerge := p.Mergeable != nil && (p.MergeState == "clean" || p.MergeState == "blocked" || p.MergeState == "unstable" || p.MergeState == "has_hooks")
