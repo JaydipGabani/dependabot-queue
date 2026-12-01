@@ -117,14 +117,13 @@ turn on HTTP tracing to troubleshoot authentication.
    for ongoing writes. Both write modes require an explicit scope. To stop, scale the worker to
    zero and suspend the rotator; preserve the PVC and inspect any in-flight intent before resuming.
 
-Do not enable writes against a base without strict up-to-date status checks. GitHub binds its
-merge request to the **head** SHA, not a client-provided base SHA. If a merge queue, another
-reviewer or manual resolution is required, leave the PR for the repository's normal process.
-Full merge mode additionally requires repository **Administration: read** to inspect the strict
-protection rule. Neither observation nor the approval-only pilot needs that grant.
-When the worker discovers the installation it logs the installed repository Administration
-permission, not the app registration's requested permission. This is diagnostic only;
-the merge token and the current base's protection must still pass their independent checks.
+Merge mode rechecks that the tested head contains the current `master`, CI is green,
+GitHub counts the approval, and the PR is clean. It submits a normal squash merge pinned
+to that **head** SHA. GitHub enforces the repository's rules; the worker neither reads
+nor changes those rules and does not request **Administration** in any mode. If `master`
+advances between the last read and the merge, GitHub can accept it under a loose policy;
+repositories that require a fresh base at that instant should enforce strict checks on GitHub.
+A required merge queue, armed auto-merge, or bypass-capable identity is never used as a fallback.
 
 The [rotator template](deploy/rotator.yaml.tmpl) starts **suspended**. Render its public
 identifiers and immutable image with `envsubst` after configuring the separate rotator identity.
@@ -176,6 +175,21 @@ also skip PRs with GitHub auto-merge already armed: an approval could otherwise 
 someone else's merge. The worker does not turn off GitHub auto-merge and cannot prevent
 other actors from changing it after inspection. For rollback, scale `deployment/worker`
 to zero, retain the journal, and restore one replica of `deployment/observer`.
+
+### Enable recurring merges after a verified squash
+
+Fence the approval writer and reuse its journal for a one-PR `--mode=merge --once`
+pilot (no `--all-eligible`). Verify `merged`, `merged_by`, the tested PR head, and the
+resulting squash commit on GitHub; a successful process exit can also mean the PR was
+skipped. Only then enable the opt-in [merge overlay](deploy/merge-worker.patch.yaml) on
+the **same** worker and release image. Its one replica and `Recreate` strategy are
+unchanged. To return to approvals without losing the journal, reapply the standing
+approval worker configuration above.
+
+```sh
+kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \
+  --type=strategic --patch-file deploy/merge-worker.patch.yaml
+```
 
 Prefer a custom get/set-only Key Vault role for rotation. If the Azure role-definition
 quota prevents creating it, an administrator can explicitly accept **Secrets Officer**

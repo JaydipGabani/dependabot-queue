@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -161,6 +162,9 @@ func TestMutationsDoNotTrustPriorState(t *testing.T) {
 		{"partial GraphQL error", func(f *fixture) {
 			f.routes["/graphql"].(obj)["errors"] = []obj{{"message": "private fixture diagnostic"}}
 		}},
+		{"review evidence denied", func(f *fixture) {
+			f.routes["/graphql"].(obj)["errors"] = []obj{{"type": "FORBIDDEN", "path": []string{"repository", "pullRequest", "reviewDecision"}}}
+		}},
 		{"forbidden", func(f *fixture) { f.routes[compare] = 403 }},
 		{"queue only", func(f *fixture) { f.prDecision["isMergeQueueEnabled"] = true }},
 		{"unknown queue status", func(f *fixture) { delete(f.prDecision, "isMergeQueueEnabled") }},
@@ -260,56 +264,22 @@ func TestExistingAutomationReviewIsNotResubmitted(t *testing.T) {
 	}
 }
 
-func TestStrictMasterPolicyIsAMergeGate(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rule any
-	}{
-		{"no classic rule", nil},
-		{"missing strict flag", obj{"requiresStatusChecks": true}},
-		{"strict disabled", obj{"requiresStatusChecks": true, "requiresStrictStatusChecks": false}},
-		{"checks disabled", obj{"requiresStatusChecks": false, "requiresStrictStatusChecks": true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestMergeHonorsGitHubRejectionAtDispatch(t *testing.T) {
+	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusConflict} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			f := newFixture()
+			f.mergeStatus = status
 			c := f.client(t, true, "build")
 			s, err := c.Inspect(t.Context(), testRepo, 7)
 			if err != nil || !s.OwnApproval || !s.MergeReady {
-				t.Fatalf("expected approved, strict master: %+v, %v", s, err)
+				t.Fatalf("expected a clean, approved PR without reading branch settings: %+v, %v", s, err)
 			}
-			f.graphRepo["ref"].(obj)["branchProtectionRule"] = tc.rule
-			if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
-				t.Fatal("merge trusted stale master protection")
-			}
-			// Another reviewer approved, so this PR is CLEAN. Posting our own
-			// explicit review must not grant, or require, permission to merge.
-			f.prDecision["reviews"] = obj{"totalCount": 0, "nodes": []obj{}}
-			s, err = c.Inspect(t.Context(), testRepo, 7)
-			if err != nil || s.MergeReady || s.OwnApproval || !s.Eligible || s.CI != "green" {
-				t.Fatalf("expected reviewable but not mergeable: %+v, %v", s, err)
-			}
-			if err := c.Approve(t.Context(), testRepo, s, allowWrite); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 1 {
-				t.Fatalf("review unexpectedly blocked: %v", err)
+			err = c.Merge(t.Context(), testRepo, s, allowWrite)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", status)) ||
+				f.writes.Load() != 1 || f.reviewerRequests.Load() != 0 {
+				t.Fatalf("expected normal merge rejection without fallback: %v, attempts=%d", err, f.writes.Load())
 			}
 		})
-	}
-}
-
-func TestUnavailableStrictRulePreventsMergeButDoesNotEraseCI(t *testing.T) {
-	f := newFixture()
-	c := f.client(t, true, "build")
-	problem := obj{"type": "FORBIDDEN", "path": []string{"repository", "ref", "branchProtectionRule"}}
-	f.routes["/graphql"].(obj)["errors"] = []obj{problem}
-	s, err := c.Inspect(t.Context(), testRepo, 7)
-	if err != nil || !s.Eligible || s.CI != "green" || s.MergeReady {
-		t.Fatalf("unavailable strict rule should disable only merging: %+v, %v", s, err)
-	}
-	if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil {
-		t.Fatal("merge without visible strict rule")
-	}
-	problem["path"] = []string{"repository", "pullRequest", "reviewDecision"}
-	if _, err := c.Inspect(t.Context(), testRepo, 7); err == nil {
-		t.Fatal("permission denial on review evidence must fail closed")
 	}
 }
 

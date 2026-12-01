@@ -8,8 +8,8 @@
 // Do not give the installation an admin or ruleset bypass role.
 //
 // GitHub's review and squash endpoints accept the head SHA, not the base SHA.
-// Merge requires fresh proof that master's classic branch protection requires
-// strict, up-to-date status checks. Rule sets alone do not provide this proof.
+// The worker rechecks master's tip and the tested head before dispatch. If the
+// base advances after that read, GitHub enforces the repository's merge rules.
 // Rebase and retry have no atomic revision precondition; the caller owns
 // deduplication and retry budgets, including ambiguous outcomes after a write.
 //

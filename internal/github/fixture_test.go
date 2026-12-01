@@ -36,6 +36,7 @@ type fixture struct {
 	graphRepo, prDecision       obj
 	opinion, rollup, check, job obj
 	writes, reviewerRequests    atomic.Int32
+	mergeStatus                 int
 }
 
 func newFixture() *fixture {
@@ -68,7 +69,7 @@ func newFixture() *fixture {
 		"mergeStateStatus": "CLEAN", "viewerCanMergeAsAdmin": false, "reviewDecision": "APPROVED", "autoMergeRequest": nil, "reviews": obj{"totalCount": 4, "nodes": []obj{f.opinion}},
 		"commits": obj{"nodes": []obj{{"commit": obj{"oid": head, "statusCheckRollup": f.rollup}}}}}
 	f.graphRepo = obj{"databaseId": 154894457, "nameWithOwner": testRepo,
-		"ref":         obj{"target": obj{"oid": base}, "branchProtectionRule": obj{"requiresStatusChecks": true, "requiresStrictStatusChecks": true}},
+		"ref":         obj{"target": obj{"oid": base}},
 		"pullRequest": f.prDecision}
 	f.routes["/graphql"] = obj{"data": obj{"repository": f.graphRepo}}
 	return f
@@ -148,8 +149,9 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 					q.Variables["login"] != "review-user" || q.Variables["number"] != float64(7) {
 					t.Error("expected a fresh query of the last unfiltered reviewer action")
 				}
-				if !strings.Contains(strings.Join(strings.Fields(q.Query), " "), `ref(qualifiedName:"refs/heads/master") { target { oid } branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks } }`) {
-					t.Error("query omitted classic strict-check proof on the current master ref")
+				if strings.Contains(q.Query, "branchProtectionRule") {
+					http.Error(w, "not available to the installation", http.StatusForbidden)
+					return
 				}
 			}
 			data, ok := f.routes[path]
@@ -176,6 +178,9 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 		case "PUT /pulls/7/merge":
 			want = map[string]string{"merge_method": "squash", "sha": head}
 			result = obj{"merged": true, "sha": base}
+			if f.mergeStatus != 0 {
+				code, result = f.mergeStatus, obj{"message": "private fixture diagnostic"}
+			}
 		case "POST /issues/7/comments":
 			want = map[string]string{"body": "@dependabot rebase"}
 			result, code = obj{"id": 10, "body": "@dependabot rebase"}, 201

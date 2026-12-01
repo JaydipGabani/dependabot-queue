@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -23,10 +22,7 @@ var loginPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$
 const decisionQuery = `query Inspect($owner:String!, $repo:String!, $number:Int!, $login:String!, $withReview:Boolean!) {
   repository(owner:$owner, name:$repo) {
     databaseId nameWithOwner
-    ref(qualifiedName:"refs/heads/master") {
-      target { oid }
-      branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks }
-    }
+    ref(qualifiedName:"refs/heads/master") { target { oid } }
     pullRequest(number:$number) {
       number state isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
       mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin reviewDecision
@@ -80,11 +76,8 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 			Repository struct {
 				DatabaseID    int64
 				NameWithOwner string
-				Ref           struct {
-					Target               struct{ OID string }
-					BranchProtectionRule struct{ RequiresStatusChecks, RequiresStrictStatusChecks bool }
-				}
-				PullRequest decision
+				Ref           struct{ Target struct{ OID string } }
+				PullRequest   decision
 			}
 		}
 	}
@@ -96,18 +89,14 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	}
 	repo := resp.Data.Repository
 	d := repo.PullRequest
-	ruleReadable := true
-	for _, issue := range resp.Errors {
-		if issue.Type == "FORBIDDEN" && slices.EqualFunc(issue.Path, []string{"repository", "ref", "branchProtectionRule"}, func(a any, b string) bool { return a == b }) {
-			ruleReadable = false
-			continue
-		}
+	if len(resp.Errors) != 0 {
+		issue := resp.Errors[0]
 		// Avoid echoing raw API messages, query arguments or PR-controlled text.
 		field := "unknown"
 		for _, v := range issue.Path {
 			if key, ok := v.(string); ok {
 				switch key {
-				case "pullRequest", "ref", "target", "branchProtectionRule", "requiresStatusChecks", "requiresStrictStatusChecks", "isMergeQueueEnabled", "viewerCanMergeAsAdmin", "isInMergeQueue", "autoMergeRequest", "statusCheckRollup", "reviews", "reviewDecision", "commits":
+				case "pullRequest", "ref", "target", "isMergeQueueEnabled", "viewerCanMergeAsAdmin", "isInMergeQueue", "autoMergeRequest", "statusCheckRollup", "reviews", "reviewDecision", "commits":
 					field = key
 				}
 			}
@@ -198,13 +187,7 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	}
 	current := s.Eligible && !s.Behind && !s.Conflict && s.CI == "green" && p.Mergeable != nil && *p.Mergeable && d.Mergeable == "MERGEABLE"
 	clean := current && d.MergeStateStatus == "CLEAN" && p.MergeState == "clean" && s.ReviewDecision != ""
-	// REST can pin only the head. Require positive evidence on the same
-	// master ref that GitHub will reject a merge if the base advances.
-	rule := repo.Ref.BranchProtectionRule
-	s.MergeReady = clean && ruleReadable && rule.RequiresStatusChecks && rule.RequiresStrictStatusChecks
-	if !ruleReadable && s.Eligible {
-		s.Reason = "strict base protection is not visible to the installation; no direct merge"
-	}
+	s.MergeReady = clean && s.ReviewDecision == "APPROVED"
 	// BLOCKED is normal while the required approval itself is outstanding.
 	// It is never sufficient to merge.
 	s.canApprove = withReview && (clean || (current && d.MergeStateStatus == "BLOCKED" && s.ReviewDecision == "REVIEW_REQUIRED" && p.MergeState == "blocked"))
