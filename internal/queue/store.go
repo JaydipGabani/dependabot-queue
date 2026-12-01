@@ -22,13 +22,14 @@ const (
 )
 
 type record struct {
-	Action    action    `json:"action"`
-	Head      string    `json:"head"`
-	Base      string    `json:"base"`
-	At        time.Time `json:"at"`
-	RunID     int64     `json:"run_id,omitempty"`
-	Attempt   int       `json:"attempt,omitempty"`
-	Confirmed bool      `json:"confirmed"`
+	Action    action       `json:"action"`
+	Head      string       `json:"head"`
+	Base      string       `json:"base"`
+	At        time.Time    `json:"at"`
+	RunID     int64        `json:"run_id,omitempty"`
+	Attempt   int          `json:"attempt,omitempty"`
+	Members   []RunAttempt `json:"members,omitempty"`
+	Confirmed bool         `json:"confirmed"`
 }
 
 type manualNote struct {
@@ -219,25 +220,35 @@ func decodeJournal(raw []byte, repo string) (*journal, error) {
 		if n <= 0 {
 			return nil, errors.New("invalid PR key")
 		}
-		var retries int
-		for i, r := range h.Writes {
-			if !sha(r.Head) || !sha(r.Base) || r.At.IsZero() || (!r.Confirmed && i != len(h.Writes)-1) {
-				return nil, errors.New("invalid write intent")
-			}
-			switch r.Action {
-			case rebase, maintainerRebase, approve, merge:
-			case retry:
-				retries++
-				if r.RunID <= 0 || r.Attempt <= 0 || retries > maxRetries {
-					return nil, errors.New("invalid retry history")
-				}
-			default:
-				return nil, errors.New("unknown journal action")
-			}
+		if err := h.validate(); err != nil {
+			return nil, err
 		}
 	}
 	j.hash = sha256.Sum256(raw)
 	return &j, nil
+}
+
+func (h history) validate() error {
+	var retries retryHistory
+	for i := range h.Writes {
+		r := &h.Writes[i]
+		if !sha(r.Head) || !sha(r.Base) || r.At.IsZero() || (!r.Confirmed && i != len(h.Writes)-1) {
+			return errors.New("invalid write intent")
+		}
+		switch r.Action {
+		case rebase, maintainerRebase, approve, merge:
+			if len(r.Members) != 0 {
+				return errors.New("unexpected retry round members")
+			}
+		case retry, retryRound, retryMember:
+			if err := retries.add(r); err != nil {
+				return err
+			}
+		default:
+			return errors.New("unknown journal action")
+		}
+	}
+	return nil
 }
 
 func (s *store) health() error {
@@ -303,6 +314,9 @@ func (s *store) reserve(repo string, n int, r record) error {
 	j := s.repos[repo]
 	h := j.PRs[n]
 	h.Writes = append(h.Writes, r)
+	if err := h.validate(); err != nil {
+		return s.disableLocked(err)
+	}
 	j.PRs[n] = h
 	return s.persistLocked(j)
 }

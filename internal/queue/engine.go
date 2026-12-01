@@ -174,15 +174,10 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 			}
 			continue
 		}
-		s, err := e.api.Inspect(ctx, repo, n)
+		s, err := e.inspect(ctx, repo, n)
 		if err != nil {
 			l.Warn("queue decision", "reason", "inspection failed")
-			errs = append(errs, fmt.Errorf("inspect %s#%d: %w", repo, n, err))
-			continue
-		}
-		if err := validateState(n, s); err != nil {
-			l.Warn("queue decision", "reason", err.Error())
-			errs = append(errs, fmt.Errorf("inspect %s#%d: %w", repo, n, err))
+			errs = append(errs, err)
 			continue
 		}
 		var h history
@@ -200,6 +195,13 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 		}
 		if blockedBy != 0 {
 			l = l.With("behind_pr", blockedBy)
+		}
+		if observe && len(d.targets) != 0 {
+			ids := make([]int64, 0, len(d.targets))
+			for _, target := range d.targets {
+				ids = append(ids, target.ID)
+			}
+			l = l.With("planned_run_count", len(ids), "planned_run_ids", ids)
 		}
 		l.Info("queue decision", "decision", d.kind, "reason", d.reason, "detail", s.Reason)
 		if observe {
@@ -222,7 +224,7 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 		case wait:
 			return errors.Join(errs...)
 		}
-		if err := e.issue(ctx, repo, s, d.kind); err != nil {
+		if err := e.issue(ctx, repo, s, d); err != nil {
 			errs = append(errs, err)
 			if err := e.store.health(); err != nil {
 				break
@@ -243,7 +245,44 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 	return errors.Join(errs...)
 }
 
-func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) error {
+func (e *Engine) inspect(ctx context.Context, repo string, n int) (State, error) {
+	if err := ctx.Err(); err != nil {
+		return State{}, err
+	}
+	s, err := e.api.Inspect(ctx, repo, n)
+	if err == nil {
+		err = validateState(n, &s)
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("inspect %s#%d: %w", repo, n, err)
+	}
+	return s, nil
+}
+
+func (e *Engine) issue(ctx context.Context, repo string, s State, d decision) error {
+	for {
+		if err := e.issueOne(ctx, repo, s, d); err != nil {
+			return err
+		}
+		if len(d.targets) <= 1 {
+			return nil
+		}
+		// A sibling can be rerun by a human, disappear, or turn green while
+		// our POST is in flight. Only drain this round, with fresh evidence.
+		next, err := e.inspect(ctx, repo, s.Number)
+		if err != nil {
+			return err
+		}
+		s = next
+		d = decide(e.mode, s, e.store.repos[repo].PRs[s.Number], e.now().UTC())
+		if d.kind != retryMember {
+			return nil
+		}
+	}
+}
+
+func (e *Engine) issueOne(ctx context.Context, repo string, s State, d decision) error {
+	kind := d.kind
 	allowed := e.pilot[repo]
 	if s.Number <= 0 || (!allowed[0] && !allowed[s.Number]) ||
 		(e.mode != "merge" && !(e.mode == "approve" && kind == approve)) {
@@ -255,7 +294,11 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) e
 		send = e.api.Approve
 	case merge:
 		send = e.api.Merge
-	case retry:
+	case retry, retryRound, retryMember:
+		if len(d.targets) == 0 {
+			return errors.New("queue: retry without a selected run")
+		}
+		s.RunID, s.RunAttempt = d.targets[0].ID, d.targets[0].Attempt
 		send = e.api.Retry
 	case rebase:
 		send = e.api.Rebase
@@ -284,8 +327,11 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) e
 		if kind == rebase && s.MaintainerRebase {
 			r.Action = maintainerRebase
 		}
-		if kind == retry {
+		if len(d.targets) != 0 {
 			r.RunID, r.Attempt = s.RunID, s.RunAttempt
+			if kind == retryRound {
+				r.Members = d.targets
+			}
 		}
 		reserveErr = e.store.reserve(repo, s.Number, r)
 		reserved = reserveErr == nil
@@ -306,5 +352,12 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, kind action) e
 		}
 		return fmt.Errorf("%s %s#%d: outcome unknown; manual reconciliation required: %w", kind, repo, s.Number, err)
 	}
-	return e.store.confirm(repo, s.Number)
+	if err := e.store.confirm(repo, s.Number); err != nil {
+		return err
+	}
+	if len(d.targets) != 0 {
+		e.log.Info("workflow rerun acknowledged", "repo", repo, "pr", s.Number, "head", s.Head,
+			"round", d.round, "max_rounds", maxRetryRounds, "run_id", s.RunID, "run_attempt", s.RunAttempt)
+	}
+	return nil
 }

@@ -19,13 +19,18 @@ const (
 	approve          action = "approve"
 	merge            action = "merge"
 
-	maxRetries = 2
 	settleTime = 10 * time.Minute
 )
 
 type decision struct {
-	kind   action
-	reason string
+	kind    action
+	reason  string
+	round   int
+	targets []RunAttempt // first is the next POST; only retry-round freezes the whole list
+}
+
+func choose(kind action, reason string) decision {
+	return decision{kind: kind, reason: reason}
 }
 
 func sha(s string) bool {
@@ -43,7 +48,7 @@ func sha(s string) bool {
 	return nonzero
 }
 
-func validateState(number int, s State) error {
+func validateState(number int, s *State) error {
 	if s.Number != number {
 		return errors.New("inspection returned another PR number")
 	}
@@ -55,12 +60,26 @@ func validateState(number int, s State) error {
 	}
 	switch s.CI {
 	case "green", "pending", "missing", "failed":
+	case "retryable":
+		if len(s.FailedRuns) == 0 {
+			return errors.New("retryable failure without verified run attempts")
+		}
 	case "transient":
 		if s.RunID <= 0 || s.RunAttempt <= 0 {
 			return errors.New("transient failure without a valid run and attempt")
 		}
 	default:
 		return errors.New("unknown CI state")
+	}
+	if len(s.FailedRuns) != 0 {
+		if s.CI != "retryable" && s.CI != "pending" {
+			return errors.New("verified failed runs contradict CI state")
+		}
+		runs, err := canonicalRuns(s.FailedRuns)
+		if err != nil {
+			return err
+		}
+		s.FailedRuns = runs
 	}
 	switch s.ReviewDecision {
 	case "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED", "":
@@ -72,19 +91,19 @@ func validateState(number int, s State) error {
 
 func decide(mode string, s State, h history, now time.Time) decision {
 	if !s.Eligible {
-		return decision{skip, "ineligible"}
+		return choose(skip, "ineligible")
 	}
-	var rebased, legacyRebase, retried *record
+	var rebased, legacyRebase *record
 	var reviewed bool
-	var retries int
+	var retries retryHistory
 	for i := range h.Writes {
 		r := &h.Writes[i]
 		if !r.Confirmed {
-			return decision{skip, "unconfirmed write; reconcile manually"}
+			return choose(skip, "unconfirmed write; reconcile manually")
 		}
 		switch r.Action {
 		case merge:
-			return decision{skip, "merge already acknowledged"}
+			return choose(skip, "merge already acknowledged")
 		case approve:
 			reviewed = reviewed || r.Head == s.Head
 		case rebase:
@@ -95,25 +114,24 @@ func decide(mode string, s State, h history, now time.Time) decision {
 			if r.Head == s.Head && r.Base == s.Base {
 				rebased = r
 			}
-		case retry:
-			retries++
-			if r.RunID == s.RunID && r.Attempt >= s.RunAttempt {
-				retried = r
+		case retry, retryRound, retryMember:
+			if err := retries.add(r); err != nil {
+				return choose(manual, err.Error())
 			}
 		}
 	}
 	switch {
 	case mode == "approve" && s.AutoMergeMethod != "":
-		return decision{skip, "approval-only mode cannot release GitHub auto-merge"}
+		return choose(skip, "approval-only mode cannot release GitHub auto-merge")
 	case s.ReviewDecision == "CHANGES_REQUESTED":
-		return decision{manual, "changes requested"}
+		return choose(manual, "changes requested")
 	case s.CI == "failed":
-		return decision{manual, "genuine or unclassified CI failure"}
-	case s.CI == "transient" && retries >= maxRetries && retried == nil:
-		return decision{manual, "PR lifetime retry limit reached"}
+		return choose(manual, "genuine or unclassified CI failure")
+	case s.CI == "transient" && retries.count >= maxRetryRounds && retries.attempted(RunAttempt{s.RunID, s.RunAttempt}) == nil:
+		return choose(manual, "PR lifetime retry limit reached")
 	case s.Behind || s.Conflict || s.CI == "missing":
 		if mode == "approve" {
-			return decision{skip, "needs a rebase; approval-only mode"}
+			return choose(skip, "needs a rebase; approval-only mode")
 		}
 		if rebased != nil {
 			return awaiting(*rebased, now)
@@ -122,39 +140,31 @@ func decide(mode string, s State, h history, now time.Time) decision {
 			if !s.MaintainerRebase || now.Before(legacyRebase.At.Add(settleTime)) {
 				return awaiting(*legacyRebase, now)
 			}
-			return decision{rebase, "stalled installation comment; request once as the maintainer"}
+			return choose(rebase, "stalled installation comment; request once as the maintainer")
 		}
-		return decision{rebase, "behind, conflicting or missing expected checks"}
-	case s.CI == "transient":
-		if mode == "approve" {
-			return decision{skip, "needs a rerun; approval-only mode"}
-		}
-		if retried != nil {
-			return awaiting(*retried, now)
-		}
-		return decision{retry, "allowlisted transient CI failure"}
-	case s.CI == "pending":
-		return decision{wait, "CI pending"}
+		return choose(rebase, "behind, conflicting or missing expected checks")
+	case s.CI == "transient" || s.CI == "retryable" || s.CI == "pending":
+		return retries.next(mode, s, now)
 	case s.CI != "green":
-		return decision{skip, "no positive CI evidence"}
+		return choose(skip, "no positive CI evidence")
 	case !s.OwnApproval:
 		if reviewed {
-			return decision{manual, "approval not effective; will not resubmit on this head"}
+			return choose(manual, "approval not effective; will not resubmit on this head")
 		}
 		if s.AutoMergeMethod != "" {
-			return decision{approve, "green current head; approve for GitHub auto-merge"}
+			return choose(approve, "green current head; approve for GitHub auto-merge")
 		}
-		return decision{approve, "green current head needs automated review"}
+		return choose(approve, "green current head needs automated review")
 	case mode == "approve":
-		return decision{skip, "current head already has effective automated approval"}
+		return choose(skip, "current head already has effective automated approval")
 	case s.ReviewDecision != "APPROVED":
-		return decision{manual, "GitHub review decision is not APPROVED"}
+		return choose(manual, "GitHub review decision is not APPROVED")
 	case !s.MergeReady:
-		return decision{manual, "GitHub merge requirements not satisfied"}
+		return choose(manual, "GitHub merge requirements not satisfied")
 	case s.AutoMergeMethod != "":
-		return decision{wait, "approved; waiting for GitHub auto-merge"}
+		return choose(wait, "approved; waiting for GitHub auto-merge")
 	default:
-		return decision{merge, "green current head, effective automated approval and clean merge state"}
+		return choose(merge, "green current head, effective automated approval and clean merge state")
 	}
 }
 
@@ -163,12 +173,12 @@ func awaiting(r record, now time.Time) decision {
 	age := now.Sub(r.At)
 	if r.Action == rebase || r.Action == maintainerRebase {
 		if age >= 0 && age < settleTime {
-			return decision{wait, "rebase comment posted; awaiting a head or check change"}
+			return choose(wait, "rebase comment posted; awaiting a head or check change")
 		}
-		return decision{manual, "rebase comment posted without observed progress; check Dependabot's reply"}
+		return choose(manual, "rebase comment posted without observed progress; check Dependabot's reply")
 	}
 	if age >= 0 && age < settleTime {
-		return decision{wait, "awaiting result of " + string(r.Action)}
+		return choose(wait, "awaiting result of "+string(r.Action))
 	}
-	return decision{manual, "unchanged after " + string(r.Action) + "; will not repeat"}
+	return choose(manual, "unchanged after "+string(r.Action)+"; will not repeat")
 }
