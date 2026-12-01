@@ -27,7 +27,7 @@ func (c *Client) preflight(ctx context.Context, repo string, prior queue.State, 
 	if err != nil {
 		return snapshot{}, err
 	}
-	if !s.Eligible || s.Head != prior.Head || s.Base != prior.Base {
+	if !s.Eligible || s.Head != prior.Head || s.Base != prior.Base || s.AutoMergeMethod != prior.AutoMergeMethod {
 		return snapshot{}, errPolicy
 	}
 	return s, nil
@@ -72,7 +72,7 @@ func (c *Client) Approve(ctx context.Context, repo string, prior queue.State, be
 	if err != nil {
 		return err
 	}
-	if !s.canApprove || s.OwnApproval || c.reviewer == nil {
+	if !s.canApprove || s.OwnApproval || c.reviewer == nil || (s.AutoMergeMethod != "" && !c.policy.AllowAutoMergeApproval) {
 		return errPolicy
 	}
 	var result struct {
@@ -95,7 +95,7 @@ func (c *Client) Merge(ctx context.Context, repo string, prior queue.State, befo
 	if err != nil {
 		return err
 	}
-	if !s.MergeReady || !s.OwnApproval || s.ReviewDecision != "APPROVED" {
+	if s.AutoMergeMethod != "" || !s.MergeReady || !s.OwnApproval || s.ReviewDecision != "APPROVED" {
 		return errPolicy
 	}
 	var result struct {

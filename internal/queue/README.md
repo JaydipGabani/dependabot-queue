@@ -9,8 +9,8 @@ Overlapping passes are rejected. `Close` waits for the active pass.
 | Mode | GitHub behavior |
 | --- | --- |
 | `observe` | With no selection, inspect candidates across all four repositories. With `--candidates`, list only the named repositories and inspect only the named PRs found there. Log a reason for each evaluated PR, even behind a pending one. No journal or GitHub writes. |
-| `approve` | Only submit a review for the inspected green, up-to-date head if it lacks effective automated approval. Never rebase, rerun or merge. An acknowledged review is not resubmitted on that head, even if dismissed. Continue to the next PR after review. |
-| `merge` | Repair as below. Approve an unreviewed green head and end that repository's turn. On a **fresh inspection**, merge only a green, up-to-date head with effective automated approval, `APPROVED` and `MergeReady`. After an acknowledged merge, immediately inspect the next PR against the new base. |
+| `approve` | Only submit a review for the inspected green, up-to-date head if it lacks effective automated approval and no GitHub auto-merge request is armed. Never rebase, rerun or merge. An acknowledged review is not resubmitted on that head, even if dismissed. Continue to the next PR after review. |
+| `merge` | Repair as below. Approve an unreviewed green head and end that repository's turn. If native auto-merge is armed, wait for GitHub to finish with its selected method. Otherwise, on a fresh inspection, squash-merge only a green, up-to-date head with effective automated approval, `APPROVED` and `MergeReady`. |
 
 Write modes require an explicit selection. Start with exact repository/PR
 numbers; extend the pilot by adding individual numbers. The CLI's separate

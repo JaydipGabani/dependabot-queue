@@ -59,10 +59,16 @@ var repoIDs = map[string]int64{
 
 type source = func(context.Context) (string, error)
 
+type Policy struct {
+	AllowAutoMergeApproval bool // A review may release an existing GitHub auto-merge request.
+	AllDependabotPaths     bool // Use verified commit provenance rather than a changed-file allowlist.
+}
+
 type Client struct {
 	installation, reviewer source
 	reviewerLogin          string
 	required               map[string][]string
+	policy                 Policy
 	api                    string
 	http                   *http.Client
 	cooldown               cooldown
@@ -73,13 +79,13 @@ var _ queue.GitHub = (*Client)(nil)
 // New takes token suppliers, not ambient credentials. A nil installation
 // enables public REST GETs only. The reviewer is used only to submit a review.
 // Required contexts are exact, case-sensitive check-run names by full repo name.
-func New(installation, reviewer func(context.Context) (string, error), reviewerLogin string, required map[string][]string) *Client {
+func New(installation, reviewer func(context.Context) (string, error), reviewerLogin string, required map[string][]string, policy Policy) *Client {
 	if !loginPattern.MatchString(reviewerLogin) {
 		reviewerLogin = ""
 	}
 	c := &Client{
 		installation: installation, reviewer: reviewer, reviewerLogin: reviewerLogin,
-		required: make(map[string][]string), api: "https://api.github.com",
+		required: make(map[string][]string), api: "https://api.github.com", policy: policy,
 		http: &http.Client{
 			Timeout:       30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

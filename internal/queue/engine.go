@@ -192,6 +192,9 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 		now := e.now().UTC()
 		d := decide(e.mode, s, h, now)
 		l = l.With("head", s.Head, "base", s.Base, "ci", s.CI)
+		if s.AutoMergeMethod != "" {
+			l = l.With("auto_merge_method", s.AutoMergeMethod)
+		}
 		if blockedBy != 0 {
 			l = l.With("behind_pr", blockedBy)
 		}

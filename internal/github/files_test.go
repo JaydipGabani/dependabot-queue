@@ -51,6 +51,27 @@ func TestDockerRequiresCompletePinnedRegularBlobs(t *testing.T) {
 	}
 }
 
+func TestAllDependabotPathsIsOptInAndStillRequiresCompleteBotHistory(t *testing.T) {
+	f := newFixture()
+	// GitHub caps the compare file list, but the verified commit chain covers the whole head.
+	f.pr["changed_files"] = 401
+	f.comparison["files"] = []obj{{"filename": ".github/workflows/test.yml"}, {"filename": "vendor/module/code.go"}}
+	c := f.client(t, true, "build")
+	s, err := c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || s.Eligible {
+		t.Fatalf("default policy allowed a workflow/vendor update: %+v, %v", s, err)
+	}
+	c.policy.AllDependabotPaths = true
+	s, err = c.Inspect(t.Context(), testRepo, 7)
+	if err != nil || !s.Eligible || !s.MergeReady {
+		t.Fatalf("all-paths policy rejected a proven bot-only head: %+v, %v", s, err)
+	}
+	f.commit["committer"].(obj)["id"] = 999
+	if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 0 {
+		t.Fatal("file scope bypassed the fresh commit provenance check")
+	}
+}
+
 func TestKnownGoModules(t *testing.T) {
 	tests := []struct {
 		repo, path string

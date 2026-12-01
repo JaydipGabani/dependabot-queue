@@ -136,9 +136,13 @@ type comparison struct {
 
 func (r reader) compare(base, head string) (comparison, error) {
 	var cmp comparison
-	// The first comparison page includes the entire file list up to GitHub's
-	// 300-file ceiling, independent of commit pagination. Both refs are SHAs.
-	_, err := r.get("/compare/"+base+"..."+head+"?per_page=1", &cmp)
+	query := "?per_page=1"
+	if r.policy.AllDependabotPaths {
+		// GitHub includes the diff only on page one. The base, merge base and
+		// ahead/behind counts are also available without downloading vendored patches.
+		query += "&page=2"
+	}
+	_, err := r.get("/compare/"+base+"..."+head+query, &cmp)
 	if err != nil {
 		return cmp, err
 	}
@@ -197,6 +201,10 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 		s.Reason = "not an open canonical Dependabot candidate"
 		return s, nil
 	}
+	if p.Files < 1 {
+		s.Reason = "no changed files reported"
+		return s, nil
+	}
 	s.Head = p.Head.SHA
 	s.Base, err = r.master()
 	if err != nil {
@@ -216,11 +224,12 @@ func (c *Client) inspect(ctx context.Context, repo string, number int) (snapshot
 		s.Reason = "unverified or non-bot commit history"
 		return s, err
 	}
-	// For a diverged PR, also evaluate the change against current master.
-	ok, err = r.safeFiles(p, s.Base, cmp.Files)
-	if !ok || err != nil {
-		s.Reason = "change outside dependency file policy"
-		return s, err
+	if !c.policy.AllDependabotPaths {
+		ok, err = r.safeFiles(p, s.Base, cmp.Files)
+		if !ok || err != nil {
+			s.Reason = "change outside dependency file policy"
+			return s, err
+		}
 	}
 	s.Eligible = true
 	// A change of base does not erase a genuine failure on this head.

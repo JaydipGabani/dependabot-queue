@@ -3,4 +3,4 @@ spec:
     spec:
       containers:
         - name: worker
-          args: ["--mode=merge", "--all-eligible", "--state=/state/queue", "--interval=1m"]
+          args: ["--mode=merge", "--all-eligible", "--all-dependabot-paths", "--state=/state/queue", "--interval=1m"]

@@ -30,7 +30,7 @@ func TestCooldownStopsAllWorkersBeforeAuthentication(t *testing.T) {
 		c := New(func(context.Context) (string, error) {
 			tokens.Add(1)
 			return "test-token", nil
-		}, nil, "", nil)
+		}, nil, "", nil, Policy{})
 		reset := time.Now().Add(2 * time.Hour)
 		c.http.Transport = cooldownTransport(func(w http.ResponseWriter, _ *http.Request) {
 			if calls.Add(1) == 1 {
@@ -111,7 +111,7 @@ func TestCooldownRateSignals(t *testing.T) {
 			{"GraphQL repository text is not a signal", 200, "10", "", reset, true, graphData + `}}`, false, 0},
 			{"GraphQL ordinary error", 200, "10", "", reset, true, `{"errors":[{"type":"FORBIDDEN","message":"private diagnostic"}]}`, true, 0},
 		} {
-			c := New(func(context.Context) (string, error) { return "test-token", nil }, nil, "review-user", map[string][]string{testRepo: {"build"}})
+			c := New(func(context.Context) (string, error) { return "test-token", nil }, nil, "review-user", map[string][]string{testRepo: {"build"}}, Policy{})
 			var calls int
 			c.http.Transport = cooldownTransport(func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/repos/"+testRepo)
@@ -160,7 +160,7 @@ func TestCooldownRateSignals(t *testing.T) {
 
 func TestCooldownUndeclaredDeadlineBacksOffAndRecovers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := New(nil, nil, "", nil)
+		c := New(nil, nil, "", nil, Policy{})
 		deny := true
 		c.http.Transport = cooldownTransport(func(w http.ResponseWriter, _ *http.Request) {
 			if deny {
@@ -191,7 +191,7 @@ func TestCooldownUndeclaredDeadlineBacksOffAndRecovers(t *testing.T) {
 
 func TestCooldownLongDeclaredDelayDoesNotWrap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := New(nil, nil, "", nil)
+		c := New(nil, nil, "", nil, Policy{})
 		c.http.Transport = cooldownTransport(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Retry-After", "10000000000")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -212,7 +212,7 @@ func TestCooldownLearnedDuringTokenFetchStopsDispatch(t *testing.T) {
 			<-release
 		}
 		return "test-token", nil
-	}, nil, "", nil)
+	}, nil, "", nil, Policy{})
 	c.http.Transport = cooldownTransport(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -232,7 +232,7 @@ func TestCooldownLearnedDuringTokenFetchStopsDispatch(t *testing.T) {
 
 func TestCooldownKeepsLatestInFlightDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := New(nil, nil, "", nil)
+		c := New(nil, nil, "", nil, Policy{})
 		now := time.Now()
 		started, done := make(chan chan int, 4), make(chan error, 4)
 		c.http.Transport = cooldownTransport(func(w http.ResponseWriter, _ *http.Request) {

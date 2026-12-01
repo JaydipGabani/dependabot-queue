@@ -122,7 +122,7 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 		f.reviewerRequests.Add(1)
 		return "fixture-reviewer", nil
 	}
-	c := New(installation, reviewer, "review-user", map[string][]string{testRepo: names})
+	c := New(installation, reviewer, "review-user", map[string][]string{testRepo: names}, Policy{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		path := strings.TrimPrefix(req.URL.Path, "/repos/"+testRepo)
 		wantAuth := ""
@@ -145,7 +145,7 @@ func (f *fixture) client(t *testing.T, authenticated bool, names ...string) *Cli
 					Variables obj
 				}
 				if json.NewDecoder(req.Body).Decode(&q) != nil || !strings.HasPrefix(q.Query, "query ") ||
-					!strings.Contains(q.Query, "autoMergeRequest { enabledAt }") || !strings.Contains(q.Query, "reviews(author:$login, last:1)") || strings.Contains(q.Query, "states:") ||
+					!strings.Contains(q.Query, "autoMergeRequest { mergeMethod }") || !strings.Contains(q.Query, "reviews(author:$login, last:1)") || strings.Contains(q.Query, "states:") ||
 					q.Variables["login"] != "review-user" || q.Variables["number"] != float64(7) {
 					t.Error("expected a fresh query of the last unfiltered reviewer action")
 				}

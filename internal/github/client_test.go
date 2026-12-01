@@ -17,7 +17,7 @@ import (
 func TestListAllPagesDropsLookalikesAndSorts(t *testing.T) {
 	for _, tc := range []string{"complete", "forbidden page", "cross-origin next", "skips a page", "missing next"} {
 		t.Run(tc, func(t *testing.T) {
-			c := New(nil, nil, "", nil)
+			c := New(nil, nil, "", nil, Policy{})
 			template := newFixture().pr
 			pr := func(number int, date string) obj {
 				p := maps.Clone(template)
@@ -93,7 +93,7 @@ func TestRejectRedirectsOversizeAndCredentialErrors(t *testing.T) {
 					return "", nil
 				}
 				return "fixture-installation", nil
-			}, nil, "", nil)
+			}, nil, "", nil, Policy{})
 			c.api = origin.URL
 			repo := testRepo
 			if tc == "invalid repo" {

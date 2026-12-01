@@ -14,18 +14,22 @@ Observation reports every selected candidate, including those behind a waiting P
 
 | Situation | Behavior in `merge` mode |
 | --- | --- |
-| Wrong bot ID, fork, non-`master` base, unverified/human commits, or non-allowlisted change | Skip; never check out code or edit the PR. |
+| Wrong bot ID, fork, non-`master` base, or unverified/human commits | Skip regardless of file policy; never check out or execute PR code. |
 | Behind/conflicting branch or expected checks missing | Request one `@dependabot rebase` for this head/base. Evaluate the new head from scratch. |
 | Failed CI | Retry only proven runner-acquisition failures, at most twice per PR across rebases and restarts. Other failures require human investigation. |
 | Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
-| GitHub counts that review and reports the PR clean | Reinspect, then squash-merge with GitHub's expected-head-SHA guard. Never bypass a protection or required merge queue. |
+| GitHub auto-merge is already enabled | Approve the eligible green head and let GitHub finish with the **existing** squash, merge, or rebase method. Never submit a competing direct merge. |
+| GitHub counts that review and reports the PR clean, with no auto-merge enabled | Reinspect, then squash-merge with GitHub's expected-head-SHA guard. Never bypass a protection or required merge queue. |
 | Crash or ambiguous write response | Quarantine the PR rather than repeat a possible review, rerun, comment, or merge. Continue other queues. |
 
-The initial file policy is intentionally narrow: selected Go module manifests and **digest-only**
-changes to existing `FROM` references in known Dockerfiles. CI workflow edits, executable
-vendor changes, new Dockerfile instructions and unrecognized paths stay manual. Green CI
-alone isn't a reason to expand the policy. Expected CI names are in
-[the check policy](cmd/queue/required.json); all observed checks must also satisfy the adapter.
+The CLI's default file policy covers selected Go module manifests and **digest-only** changes to
+existing `FROM` references in known Dockerfiles. `--all-dependabot-paths` opts into trusting
+**all changed paths** in a verified Dependabot-only commit chain, including CI workflows,
+vendored source, and new or deleted files. This is a trust decision: green CI isn't an
+independent review of a change to CI itself. The worker still verifies the author, commits,
+base, head and required checks; it does not fetch files to run them or grant itself additional
+permissions. Expected CI names are in [the check policy](cmd/queue/required.json).
+`--all-eligible` selects PRs; it does **not** by itself enable the broader file policy.
 The [queue operations guide](internal/queue/README.md) describes journal durability, limits and recovery.
 
 ## Build and try without credentials
@@ -117,13 +121,15 @@ turn on HTTP tracing to troubleshoot authentication.
    for ongoing writes. Both write modes require an explicit scope. To stop, scale the worker to
    zero and suspend the rotator; preserve the PVC and inspect any in-flight intent before resuming.
 
-Merge mode rechecks that the tested head contains the current `master`, CI is green,
-GitHub counts the approval, and the PR is clean. It submits a normal squash merge pinned
-to that **head** SHA. GitHub enforces the repository's rules; the worker neither reads
+For a direct merge, merge mode rechecks that the tested head contains the current `master`,
+CI is green, GitHub counts the approval, and the PR is clean. It submits a normal squash
+merge pinned to that **head** SHA. GitHub enforces the repository's rules; the worker neither reads
 nor changes those rules and does not request **Administration** in any mode. If `master`
 advances between the last read and the merge, GitHub can accept it under a loose policy;
 repositories that require a fresh base at that instant should enforce strict checks on GitHub.
-A required merge queue, armed auto-merge, or bypass-capable identity is never used as a fallback.
+A required merge queue or bypass-capable identity is never used as a fallback. The worker
+doesn't enable, cancel, or change GitHub auto-merge. When an existing request is present,
+GitHub controls the eventual merge and attributes it according to its native auto-merge flow.
 
 The [rotator template](deploy/rotator.yaml.tmpl) starts **suspended**. Render its public
 identifiers and immutable image with `envsubst` after configuring the separate rotator identity.
@@ -170,9 +176,9 @@ kubectl patch --local --type=strategic -f deploy/observer.yaml \
 
 Verify `deployment/worker` completed a poll with `mode:approve` before scaling the
 read-only `deployment/observer` to zero. This worker approves eligible PRs in all four
-repositories but does not request merges, rebases, or CI reruns. Authenticated workers
-also skip PRs with GitHub auto-merge already armed: an approval could otherwise release
-someone else's merge. The worker does not turn off GitHub auto-merge and cannot prevent
+repositories but does not request merges, rebases, or CI reruns. **Approval-only mode**
+also skips PRs with auto-merge armed so its review does not deliberately trigger a merge.
+The worker does not turn off GitHub auto-merge and cannot prevent
 other actors from changing it after inspection. For rollback, scale `deployment/worker`
 to zero, retain the journal, and restore one replica of `deployment/observer`.
 
@@ -182,9 +188,10 @@ Fence the approval writer and reuse its journal for a one-PR `--mode=merge --onc
 pilot (no `--all-eligible`). Verify `merged`, `merged_by`, the tested PR head, and the
 resulting squash commit on GitHub; a successful process exit can also mean the PR was
 skipped. Only then enable the opt-in [merge overlay](deploy/merge-worker.patch.yaml) on
-the **same** worker and release image. Its one replica and `Recreate` strategy are
-unchanged. To return to approvals without losing the journal, reapply the standing
-approval worker configuration above.
+the **same** worker and release image. The overlay selects all eligible PRs and explicitly
+enables `--all-dependabot-paths`; omit that flag to retain the narrow default. Its one replica
+and `Recreate` strategy are unchanged. To return to approvals without losing the journal,
+reapply the standing approval worker configuration above.
 
 ```sh
 kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \

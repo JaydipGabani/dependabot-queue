@@ -26,7 +26,7 @@ const decisionQuery = `query Inspect($owner:String!, $repo:String!, $number:Int!
     pullRequest(number:$number) {
       number state isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
       mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled viewerCanMergeAsAdmin reviewDecision
-      autoMergeRequest { enabledAt }
+      autoMergeRequest { mergeMethod }
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
       reviews(author:$login, last:1) @include(if:$withReview) {
         totalCount nodes { author { login } state body commit { oid } }
@@ -146,9 +146,17 @@ func (r reader) reviewState(p pull, s *snapshot) error {
 	if *d.IsMergeQueueEnabled || *d.IsInMergeQueue {
 		s.Eligible, s.Reason = false, "base requires a merge queue or pull request is queued"
 	}
-	// Posting an approval could release someone else's pending auto-merge.
 	if string(d.AutoMergeRequest) != "null" {
-		s.Eligible, s.Reason = false, "GitHub auto-merge is armed; leaving PR for a maintainer"
+		var native struct{ MergeMethod string }
+		if err := json.Unmarshal(d.AutoMergeRequest, &native); err != nil {
+			return errInvalid
+		}
+		switch native.MergeMethod {
+		case "SQUASH", "MERGE", "REBASE":
+			s.AutoMergeMethod = native.MergeMethod
+		default:
+			return errInvalid
+		}
 	}
 	if *d.ViewerCanMergeAsAdmin {
 		s.Eligible, s.Reason = false, "installation can bypass branch protections"

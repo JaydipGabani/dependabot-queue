@@ -165,6 +165,8 @@ func TestMutationsDoNotTrustPriorState(t *testing.T) {
 		{"review evidence denied", func(f *fixture) {
 			f.routes["/graphql"].(obj)["errors"] = []obj{{"type": "FORBIDDEN", "path": []string{"repository", "pullRequest", "reviewDecision"}}}
 		}},
+		{"unknown auto-merge method", func(f *fixture) { f.prDecision["autoMergeRequest"] = obj{"mergeMethod": "UNKNOWN"} }},
+		{"malformed auto-merge request", func(f *fixture) { f.prDecision["autoMergeRequest"] = obj{} }},
 		{"forbidden", func(f *fixture) { f.routes[compare] = 403 }},
 		{"queue only", func(f *fixture) { f.prDecision["isMergeQueueEnabled"] = true }},
 		{"unknown queue status", func(f *fixture) { delete(f.prDecision, "isMergeQueueEnabled") }},
@@ -197,6 +199,7 @@ func TestApproveRechecksGitHubAutoMerge(t *testing.T) {
 		f.needsReview()
 		f.prDecision["autoMergeRequest"] = nil
 		c := f.client(t, true, "build")
+		c.policy.AllowAutoMergeApproval = true
 		s, err := c.Inspect(t.Context(), testRepo, 7)
 		if err != nil || !s.Eligible || s.CI != "green" {
 			t.Fatalf("expected a reviewable head: %+v, %v", s, err)
@@ -204,10 +207,30 @@ func TestApproveRechecksGitHubAutoMerge(t *testing.T) {
 		if missing {
 			delete(f.prDecision, "autoMergeRequest")
 		} else {
-			f.prDecision["autoMergeRequest"] = obj{"enabledAt": "2026-01-01T00:00:00Z"}
+			f.prDecision["autoMergeRequest"] = obj{"mergeMethod": "SQUASH"}
 		}
 		if err := c.Approve(t.Context(), testRepo, s, allowWrite); err == nil || f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
 			t.Fatalf("review could trigger auto-merge; missing=%v, error=%v", missing, err)
+		}
+	}
+}
+
+func TestArmedApprovalRechecksModeAndCI(t *testing.T) {
+	for _, mergeMode := range []bool{false, true} {
+		f := newFixture()
+		f.needsReview()
+		f.prDecision["autoMergeRequest"] = obj{"mergeMethod": "SQUASH"}
+		c := f.client(t, true, "build")
+		c.policy.AllowAutoMergeApproval = mergeMode
+		s, err := c.Inspect(t.Context(), testRepo, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mergeMode {
+			f.rollup["state"] = "FAILURE" // The review planned on green must not release a red head.
+		}
+		if err := c.Approve(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 0 || f.reviewerRequests.Load() != 0 {
+			t.Fatalf("unsafe armed approval: mergeMode=%v, err=%v", mergeMode, err)
 		}
 	}
 }

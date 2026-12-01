@@ -30,6 +30,39 @@ func openFixtureQueue(t *testing.T, dir string, c *Client, mode string) *queue.E
 	return e
 }
 
+func TestHandOffApprovedHeadToGitHubAutoMerge(t *testing.T) {
+	for _, method := range []string{"SQUASH", "MERGE", "REBASE"} {
+		t.Run(method, func(t *testing.T) {
+			f := newFixture()
+			f.needsReview()
+			f.routes["/pulls"] = []obj{f.pr}
+			f.prDecision["autoMergeRequest"] = obj{"mergeMethod": method}
+			c := f.client(t, true, "build")
+			c.policy.AllowAutoMergeApproval = true
+			dir := filepath.Join(t.TempDir(), "journal")
+			e := openFixtureQueue(t, dir, c, "merge")
+			if err := e.Pass(t.Context()); err != nil || f.writes.Load() != 1 || f.reviewerRequests.Load() != 1 {
+				t.Fatalf("expected one head-bound approval: %v, writes=%d", err, f.writes.Load())
+			}
+			if err := e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			f.pr["mergeable_state"], f.prDecision["mergeStateStatus"], f.prDecision["reviewDecision"] = "clean", "CLEAN", "APPROVED"
+			f.prDecision["reviews"] = obj{"totalCount": 1, "nodes": []obj{f.opinion}}
+			if err := openFixtureQueue(t, dir, c, "merge").Pass(t.Context()); err != nil || f.writes.Load() != 1 {
+				t.Fatalf("must leave the existing %s auto-merge to GitHub: %v, writes=%d", method, err, f.writes.Load())
+			}
+			s, err := c.Inspect(t.Context(), testRepo, 7)
+			if err != nil || s.AutoMergeMethod != method || !s.OwnApproval || !s.MergeReady {
+				t.Fatalf("expected the counted review and the native method: %+v, %v", s, err)
+			}
+			if err := c.Merge(t.Context(), testRepo, s, unexpectedReservation(t)); err == nil || f.writes.Load() != 1 {
+				t.Fatal("adapter tried to take over an existing auto-merge")
+			}
+		})
+	}
+}
+
 func TestRetryAfterPreflightCredentialFailure(t *testing.T) {
 	f := newFixture()
 	f.runnerOutage()

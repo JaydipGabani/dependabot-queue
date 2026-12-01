@@ -433,6 +433,27 @@ func TestApproveOnlyNeverRepairsOrMerges(t *testing.T) {
 	hub.want(t, r, "approve:5", "approve:7")
 }
 
+func TestNativeAutoMergeHoldsOnlyItsRepositoryUntilClosed(t *testing.T) {
+	r, other, hub := Repositories[0], Repositories[1], newHub()
+	native := ready(1)
+	native.AutoMergeMethod = "REBASE"
+	native.OwnApproval, native.ReviewDecision, native.MergeReady = false, "REVIEW_REQUIRED", false
+	hub.add(r, 1, native)
+	hub.add(r, 2, ready(2))
+	hub.add(other, 1, ready(3))
+	e := openTestEngine(t, stateDir(t), hub, "merge", map[string]map[int]bool{r: {0: true}, other: {0: true}})
+	pass(t, e)
+	hub.want(t, r, "approve:1")
+	hub.want(t, other, "merge:3")
+	native.OwnApproval, native.ReviewDecision, native.MergeReady = true, "APPROVED", true
+	hub.update(r, native)
+	pass(t, e)
+	hub.want(t, r, "approve:1")
+	hub.lists[r] = hub.lists[r][1:] // GitHub, not the worker, completed the native merge.
+	pass(t, e)
+	hub.want(t, r, "approve:1", "merge:2")
+}
+
 func TestMergeRequiresFreshHeadEffectiveReviewAndCleanState(t *testing.T) {
 	r, hub := Repositories[0], newHub()
 	s := ready(1)

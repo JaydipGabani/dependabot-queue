@@ -96,6 +96,8 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		}
 	}
 	switch {
+	case mode == "approve" && s.AutoMergeMethod != "":
+		return decision{skip, "approval-only mode cannot release GitHub auto-merge"}
 	case s.ReviewDecision == "CHANGES_REQUESTED":
 		return decision{manual, "changes requested"}
 	case s.CI == "failed":
@@ -126,6 +128,9 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		if reviewed {
 			return decision{manual, "approval not effective; will not resubmit on this head"}
 		}
+		if s.AutoMergeMethod != "" {
+			return decision{approve, "green current head; approve for GitHub auto-merge"}
+		}
 		return decision{approve, "green current head needs automated review"}
 	case mode == "approve":
 		return decision{skip, "current head already has effective automated approval"}
@@ -133,6 +138,8 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		return decision{manual, "GitHub review decision is not APPROVED"}
 	case !s.MergeReady:
 		return decision{manual, "GitHub merge requirements not satisfied"}
+	case s.AutoMergeMethod != "":
+		return decision{wait, "approved; waiting for GitHub auto-merge"}
 	default:
 		return decision{merge, "green current head, effective automated approval and clean merge state"}
 	}
