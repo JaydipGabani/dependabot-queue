@@ -9,8 +9,6 @@ spec:
       labels:
         app: dependabot-queue-worker
     spec:
-      securityContext:
-        fsGroup: 65532
       containers:
         - name: worker
           args: ["--mode=approve", "--all-eligible", "--state=/state/queue", "--interval=1m"]

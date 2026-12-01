@@ -140,6 +140,12 @@ maintainer approval counted.
 Wait for the pilot Job to finish and verify its review on GitHub. Keep the pilot's
 `queue-state` PVC, `approval-auth` ConfigMap, and `approval-credentials` CSI class.
 Do not run a second writer or rerun the pilot while this Deployment is active.
+The pilot uses `fsGroupChangePolicy: OnRootMismatch` for initial disk access. The
+standing worker uses the same UID/GID **without setting fsGroup**: recursively applying
+fsGroup at remount can make private `0700` directories and `0600` checkpoints group
+writable, which the worker correctly rejects. If that happened, stop all journal users
+and reconcile the existing disk and checksums before restoring only the private modes.
+Do not delete or reinitialize the PVC to recover.
 
 ```sh
 kubectl --context "$CONTEXT" apply -f deploy/network.yaml
