@@ -29,7 +29,7 @@ spec:
         - name: worker
           # Render with a reviewed image digest before applying.
           image: example.invalid/dependabot-queue:must-replace
-          args: ["--mode=observe"]
+          args: ["--mode=observe", "--repository-ci"]
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false

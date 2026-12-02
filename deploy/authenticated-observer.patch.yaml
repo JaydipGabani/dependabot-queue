@@ -12,7 +12,7 @@ spec:
         supplementalGroups: [0]
       containers:
         - name: worker
-          args: ["--mode=observe", "--interval=1m"]
+          args: ["--mode=observe", "--repository-ci", "--interval=1m"]
           env:
             - name: QUEUE_AUTH_CONFIG
               value: /etc/dependabot-queue/auth.json

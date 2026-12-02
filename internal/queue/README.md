@@ -29,13 +29,17 @@ subsequent polls so a fix or a human rerun on the same head can recover.
 Pending CI on the active candidate waits, without delaying other repositories.
 A green PR needing another maintainer or an unmet merge requirement yields.
 
-In merge mode a behind/conflicting PR or missing expected CI gets one rebase
+In merge mode a behind/conflicting PR (or missing CI under the static policy) gets one rebase
 request per exact head/base pair. When upgrading to `--maintainer-rebase`, a
 confirmed installation-authored request still stalled after 10 minutes may get
 one replacement with the authorized maintainer identity. A maintainer request
 is never repeated for that pair, even after restart or disabling the flag.
 GitHub accepting a comment does not mean Dependabot accepted the command:
 look for a new head, fresh checks or a Dependabot reply.
+
+With `--repository-ci`, an up-to-date head with missing required contexts or no
+positive CI stays pending instead of triggering a no-op rebase. A workflow filtered
+out by the repository's paths is not expected simply because it ran on a different PR.
 
 **Retry unit: one round, not one POST.** A PR has **two rounds over its entire
 lifetime**, across head/base changes, disappearance, mode changes and restarts.

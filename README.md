@@ -16,7 +16,7 @@ Observation reports every selected candidate, including those behind a waiting P
 | Situation | Behavior in `merge` mode |
 | --- | --- |
 | Wrong bot ID, fork, non-`master` base, or unverified/human commits | Skip regardless of file policy; never check out or execute PR code. |
-| Behind/conflicting branch or expected checks missing | Request `@dependabot rebase` for this head/base. A posted comment is not a successful rebase. Reinspect the head, base and checks before approving. |
+| Behind/conflicting branch | Request `@dependabot rebase` for this head/base. A posted comment is not a successful rebase. Reinspect the head, base and checks before approving. |
 | Failed CI | With `--retry-failed-ci`, rerun the failed jobs of each verified affected Actions workflow in up to **two rounds per PR**, including failed tests, cancelled jobs and timeouts. Wait for the new results; never approve an unsuccessful check. Without the flag, retry only proven runner-acquisition failures. |
 | Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
 | GitHub auto-merge is already enabled | Approve the eligible green head and let GitHub finish with the **existing** squash, merge, or rebase method. Never submit a competing direct merge. |
@@ -29,9 +29,22 @@ existing `FROM` references in known Dockerfiles. `--all-dependabot-paths` opts i
 vendored source, and new or deleted files. This is a trust decision: green CI isn't an
 independent review of a change to CI itself. The worker still verifies the author, commits,
 base, head and required checks; it does not fetch files to run them or grant itself additional
-permissions. Expected CI names are in [the check policy](cmd/queue/required.json).
+permissions.
 `--all-eligible` selects PRs; it does **not** by itself enable the broader file policy.
 The [queue operations guide](internal/queue/README.md) describes journal durability, limits and recovery.
+
+The AKS merge worker uses `--repository-ci`. It reads GitHub's [branch summary](https://docs.github.com/en/rest/branches/branches#get-a-branch)
+and [active rules for the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+on inspection and before a write, checks required contexts and their configured publishers,
+and evaluates every reported check/status on the exact head. It also needs positive CI
+evidence: a successful repository-scoped GitHub Actions job or a successful check from a
+publisher the repository explicitly requires. GitHub's PR rollup must agree. No CI,
+pending checks, an absent required context, or unreadable rules do **not** count as green.
+A path-filtered workflow that is neither required nor reported is not a missing check.
+An active required-workflow rule that cannot be verified from named status checks
+holds the PR rather than inferring success.
+For example, `website/yarn.lock` can pass Gatekeeper's website CI without running Go unit tests.
+There is no website-specific exception or change to repository protections.
 
 ## Build and try without credentials
 
@@ -107,10 +120,10 @@ turn on HTTP tracing to troubleshoot authentication.
    **only** the four repositories, without admin/bypass rights. Never put your `gh` login, PAT,
    app key, or OAuth token into Git, an image, a command argument or a PR. Confirm maintainers
    accept automated reviews for this policy.
-2. Run authenticated observation. Verify the expected checks and providers on each repo; use
-   `--required-checks=/etc/dependabot-queue/checks.json` to require additional named jobs.
-   For example, `{"open-policy-agent/frameworks":["extra CI"]}` adds one check without
-   removing required jobs in that or any other repository.
+2. Run authenticated observation with `--repository-ci` to preview the same checks as the
+   standing merge worker. Without this flag the CLI retains its [embedded check policy](cmd/queue/required.json)
+   and can take `--required-checks=/etc/dependabot-queue/checks.json` to add explicit jobs.
+   The two policies cannot be combined.
 3. Give the **single** writer a dedicated `ReadWriteOncePod` Azure Disk PVC. Mount it at
    `/state`; use `--state=/state/queue` so the worker creates its own private subdirectory.
    Use a dedicated service account and read-only CSI credential mount. Keep the rotator identity
@@ -124,8 +137,9 @@ turn on HTTP tracing to troubleshoot authentication.
 
 For a direct merge, merge mode rechecks that the tested head contains the current `master`,
 CI is green, GitHub counts the approval, and the PR is clean. It submits a normal squash
-merge pinned to that **head** SHA. GitHub enforces the repository's rules; the worker neither reads
-nor changes those rules and does not request **Administration** in any mode. If `master`
+merge pinned to that **head** SHA. GitHub enforces the repository's rules; reading the
+public branch summary and active status-check rules does not change them or require
+**Administration**. No worker mode requests that permission. If `master`
 advances between the last read and the merge, GitHub can accept it under a loose policy;
 repositories that require a fresh base at that instant should enforce strict checks on GitHub.
 A required merge queue or bypass-capable identity is never used as a fallback. The worker

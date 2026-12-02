@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +36,7 @@ func TestExtraChecksCannotReplaceEmbeddedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !slices.Equal(got[repo], []string{"DCO", "dependency-review", "Unit test with coverage", "pilot CI"}) {
 		t.Fatalf("unexpected merged checks: %v", got[repo])
 	}
@@ -44,5 +47,12 @@ func TestExtraChecksCannotReplaceEmbeddedPolicy(t *testing.T) {
 		if _, err := checks([]byte(invalid)); err == nil {
 			t.Fatal("invalid additions must prevent startup")
 		}
+	}
+}
+
+func TestNativePolicyCannotSilentlyOverrideExplicitChecks(t *testing.T) {
+	err := run(t.Context(), []string{"--repository-ci", "--required-checks=/not-read"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected conflicting policies to be rejected before I/O, got %v", err)
 	}
 }

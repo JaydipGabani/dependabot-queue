@@ -156,6 +156,14 @@ func (r reader) checkCI(p pull, s *snapshot, ancestor string) error {
 	if err != nil {
 		return err
 	}
+	positive := true
+	if r.policy.RepositoryCI {
+		native, err := r.requiredOnMaster(s.Base)
+		if err != nil {
+			return err
+		}
+		missing, positive = native.evidence(r.repo, statuses, checks)
+	}
 	ids := map[int64]bool{}
 	groups := map[int64][]check{}
 	for _, c := range checks {
@@ -260,6 +268,10 @@ func (r reader) checkCI(p pull, s *snapshot, ancestor string) error {
 		}
 	case pending:
 		s.CI = "pending"
+	case r.policy.RepositoryCI && missing:
+		s.CI, s.Reason = "pending", "waiting for a repository-required status check on the current head"
+	case r.policy.RepositoryCI && !positive:
+		s.CI, s.Reason = "pending", "no successful CI job from a verified provider on the current head"
 	case missing:
 		s.CI = "missing"
 	default:

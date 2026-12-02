@@ -104,6 +104,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	allPaths := fs.Bool("all-dependabot-paths", false, "allow any changed path on a verified Dependabot-only PR")
 	maintainerRebase := fs.Bool("maintainer-rebase", false, "post the fixed Dependabot rebase command as the verified maintainer (merge only)")
 	retryFailed := fs.Bool("retry-failed-ci", false, "retry verified failed GitHub Actions jobs in up to two rounds per PR (writes only in merge mode)")
+	repositoryCI := fs.Bool("repository-ci", false, "use repository-required and observed current-head checks instead of the embedded job list")
 	state := fs.String("state", "/state", "private state directory; persistent storage required for writes")
 	interval := fs.Duration("interval", 0, "time between passes; default 1m authenticated, 2h anonymous")
 	once := fs.Bool("once", false, "perform one pass then exit")
@@ -116,6 +117,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if *maintainerRebase && *mode != "merge" {
 		return errors.New("--maintainer-rebase requires merge mode")
+	}
+	if *repositoryCI && *required != "" {
+		return errors.New("--repository-ci cannot be combined with --required-checks")
 	}
 	pilot, err := selection(*mode, *candidates, *all)
 	if err != nil {
@@ -133,9 +137,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New("invalid required-checks file size")
 		}
 	}
-	req, err := checks(data)
-	if err != nil {
-		return err
+	var req map[string][]string
+	if !*repositoryCI {
+		req, err = checks(data)
+		if err != nil {
+			return err
+		}
 	}
 	log := slog.New(slog.NewJSONHandler(out, nil))
 	inst, reviewer, login, err := auth.FromEnv(*mode, *maintainerRebase, log)
@@ -156,13 +163,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		AllDependabotPaths:     *allPaths,
 		MaintainerRebase:       *maintainerRebase,
 		RetryFailedCI:          *retryFailed,
+		RepositoryCI:           *repositoryCI,
 	})
 	engine, err := queue.Open(*state, client, *mode, log, pilot)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths, "maintainer_rebase", *maintainerRebase, "retry_failed_ci", *retryFailed)
+	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths, "maintainer_rebase", *maintainerRebase, "retry_failed_ci", *retryFailed, "repository_ci", *repositoryCI)
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		err = engine.Pass(passCtx)

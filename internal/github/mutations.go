@@ -21,7 +21,7 @@ func (c *Client) preflight(ctx context.Context, repo string, prior queue.State, 
 	if c.installation == nil {
 		return snapshot{}, errReadOnly
 	}
-	if len(c.required[repo]) == 0 || !shaPattern.MatchString(prior.Head) || !shaPattern.MatchString(prior.Base) {
+	if (!c.policy.RepositoryCI && len(c.required[repo]) == 0) || !shaPattern.MatchString(prior.Head) || !shaPattern.MatchString(prior.Base) {
 		return snapshot{}, errPolicy
 	}
 	s, err := c.inspect(ctx, repo, prior.Number)

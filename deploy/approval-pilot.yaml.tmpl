@@ -73,7 +73,7 @@ spec:
       containers:
         - name: worker
           image: "${IMAGE}"
-          args: ["--mode=approve", "--once", "--state=/state/queue", "--candidates=${PILOT_REPO}#${PILOT_PR}"]
+          args: ["--mode=approve", "--once", "--repository-ci", "--state=/state/queue", "--candidates=${PILOT_REPO}#${PILOT_PR}"]
           env:
             - name: QUEUE_AUTH_CONFIG
               value: /etc/dependabot-queue/auth.json

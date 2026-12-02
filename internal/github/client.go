@@ -67,6 +67,7 @@ type Policy struct {
 	AllDependabotPaths     bool // Use verified commit provenance rather than a changed-file allowlist.
 	MaintainerRebase       bool // Send only the fixed rebase command as the verified maintainer.
 	RetryFailedCI          bool // Allow bounded rounds of verified failed Actions jobs, not just runner outages.
+	RepositoryCI           bool // Use the target repository's applicable checks instead of a static job list.
 }
 
 type Client struct {
@@ -102,7 +103,7 @@ func New(installation, reviewer func(context.Context) (string, error), reviewerL
 		},
 	}
 	for repo := range repoIDs {
-		if names := required[repo]; ValidRequiredChecks(names) {
+		if names := required[repo]; !policy.RepositoryCI && ValidRequiredChecks(names) {
 			c.required[repo] = slices.Clone(names)
 		}
 	}
