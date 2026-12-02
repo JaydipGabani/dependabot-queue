@@ -33,7 +33,7 @@ permissions.
 `--all-eligible` selects PRs; it does **not** by itself enable the broader file policy.
 The [queue operations guide](internal/queue/README.md) describes journal durability, limits and recovery.
 
-In `--repository-ci` mode the worker reads GitHub's [branch summary](https://docs.github.com/en/rest/branches/branches#get-a-branch)
+The AKS worker runs in `--repository-ci` mode. It reads GitHub's [branch summary](https://docs.github.com/en/rest/branches/branches#get-a-branch)
 and [active rules for the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
 on inspection and before a write, checks required contexts and their configured publishers,
 and evaluates every reported check/status on the exact head. It also needs positive CI
