@@ -13,7 +13,7 @@ spec:
         fsGroup: null
       containers:
         - name: worker
-          args: ["--mode=approve", "--all-eligible", "--repository-ci", "--state=/state/queue", "--interval=1m"]
+          args: ["--mode=approve", "--all-eligible", "--state=/state/queue", "--interval=1m"]
           volumeMounts:
             - name: journal
               mountPath: /state

@@ -33,7 +33,7 @@ permissions.
 `--all-eligible` selects PRs; it does **not** by itself enable the broader file policy.
 The [queue operations guide](internal/queue/README.md) describes journal durability, limits and recovery.
 
-The AKS merge worker uses `--repository-ci`. It reads GitHub's [branch summary](https://docs.github.com/en/rest/branches/branches#get-a-branch)
+In `--repository-ci` mode the worker reads GitHub's [branch summary](https://docs.github.com/en/rest/branches/branches#get-a-branch)
 and [active rules for the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
 on inspection and before a write, checks required contexts and their configured publishers,
 and evaluates every reported check/status on the exact head. It also needs positive CI
@@ -120,8 +120,9 @@ turn on HTTP tracing to troubleshoot authentication.
    **only** the four repositories, without admin/bypass rights. Never put your `gh` login, PAT,
    app key, or OAuth token into Git, an image, a command argument or a PR. Confirm maintainers
    accept automated reviews for this policy.
-2. Run authenticated observation with `--repository-ci` to preview the same checks as the
-   standing merge worker. Without this flag the CLI retains its [embedded check policy](cmd/queue/required.json)
+2. Run authenticated observation with `--repository-ci` to preview the repository's checks,
+   then verify a single eligible PR before promoting that policy to the standing worker.
+   Without this flag the CLI retains its [embedded check policy](cmd/queue/required.json)
    and can take `--required-checks=/etc/dependabot-queue/checks.json` to add explicit jobs.
    The two policies cannot be combined.
 3. Give the **single** writer a dedicated `ReadWriteOncePod` Azure Disk PVC. Mount it at
