@@ -41,8 +41,11 @@ With `--repository-ci`, an up-to-date head with missing required contexts or no
 positive CI stays pending instead of triggering a no-op rebase. A workflow filtered
 out by the repository's paths is not expected simply because it ran on a different PR.
 
-**Retry unit: one round, not one POST.** A PR has **two rounds over its entire
-lifetime**, across head/base changes, disappearance, mode changes and restarts.
+**Retry unit: one round, not one POST.** The merge overlay sets `--retry-budget=commit`:
+each distinct head SHA of each PR gets two rounds. A new head gets its first round
+even if the previous head spent both. A base-only change, restart or return to an
+earlier head never resets that head's count. The CLI default (`--retry-budget=pr`)
+instead counts all rounds over the PR's lifetime.
 By default a `transient` failure consumes one round for one allowlisted
 run/attempt. With workflow-failure retries enabled, `retryable` means all
 expected checks have settled and the adapter verified every failed run. One
@@ -64,7 +67,7 @@ inspection can still approve or merge through the normal gates.
 Observe logs the sorted `planned_run_ids` and `planned_run_count` for a proposed
 retry. It does **not** open the writer's journal or report remaining budget.
 In write mode, each `workflow rerun acknowledged` log entry identifies `repo`,
-`pr`, `head`, `round` / `max_rounds`, `run_id` and the **prior** `run_attempt`.
+`pr`, `head`, `retry_budget`, `round` / `max_rounds`, `run_id` and the **prior** `run_attempt`.
 Compare each distinct run ID's updated attempt in GitHub; an acknowledged POST
 alone is not evidence that CI ran or passed.
 
@@ -104,11 +107,14 @@ deadlines and keep secrets out of reasons and errors.
 - Existing v1 journals remain readable. Each legacy `retry` intent consumes a
   singleton round. A `retry-round` intent stores its frozen `members` and the
   first run/attempt **in the same checkpoint**; each `retry-member` records one
-  additional POST from that round. Restart resumes only acknowledged partial
-  rounds, not ambiguous writes. To roll back policy, **keep this binary and
-  its journals** and disable workflow-failure retries, or switch to `observe`.
-  An older writer rejects the new actions/fields; never restore a pre-round
-  journal or start with an empty volume to make a downgrade work.
+  additional POST from that round. Older records already contain their head SHA;
+  upgrading needs no journal migration. Restart resumes only acknowledged partial
+  rounds on matching head/base pairs, not ambiguous writes.
+- To roll back the budget, **keep this binary and its journals** and select
+  `--retry-budget=pr`. If the PR has already used more than two rounds across
+  heads, it gets no further retries in that mode; green CI can still proceed.
+  Earlier binaries reject the `retry_scope` field once a commit-scoped retry
+  is recorded. Do not restore an older journal or replace the PVC to downgrade.
 - New maintainer comment reservations are recorded as `rebase-as-maintainer`.
   Existing `rebase` records still mean installation comments. For rollback use
   this binary without `--maintainer-rebase`, or switch to observation. Older
@@ -120,8 +126,8 @@ deadlines and keep secrets out of reasons and errors.
   without reserving also stops the writer. Already-dispatched calls cannot be
   recalled. Stop the writer, fix the cause, reconcile GitHub against the journals, and
   restart (or use `observe` while investigating). Do not edit a live PVC.
-- No journal history is pruned: PR numbers can reappear and retry budgets are
-  lifetime limits. Each encoded journal is capped at 16 MiB; reaching the
+- No journal history is pruned: both PRs and previously seen heads can reappear.
+  Each encoded journal is capped at 16 MiB; reaching the
   cap stops writes rather than dropping history. Monitor growth and plan an
   audited migration before the cap. Checksums detect accidental corruption,
   not a malicious volume owner. An empty replacement PVC or rollback of a

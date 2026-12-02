@@ -29,7 +29,7 @@ func TestOnlyOneWriterAndPrivateCheckpoints(t *testing.T) {
 			t.Fatalf("state file: %v, %v", info, err)
 		}
 	}
-	if e2, err := Open(dir, hub, "approve", nil, all(r)); err == nil {
+	if e2, err := Open(dir, hub, "approve", nil, all(r), RetryPerPR); err == nil {
 		e2.Close()
 		t.Fatal("second writer acquired the lock")
 	}
@@ -52,14 +52,14 @@ func TestStateDirectoryMustBePrivateAndNotASymlink(t *testing.T) {
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Open(link, hub, "merge", nil, all(r)); err == nil {
+	if got, err := Open(link, hub, "merge", nil, all(r), RetryPerPR); err == nil {
 		got.Close()
 		t.Fatal("followed a symlink to the state directory")
 	}
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Open(dir, hub, "merge", nil, all(r)); err == nil {
+	if got, err := Open(dir, hub, "merge", nil, all(r), RetryPerPR); err == nil {
 		got.Close()
 		t.Fatal("opened nonprivate directory")
 	}
@@ -106,7 +106,7 @@ func TestCorruptOrIncompleteDirectoryNeverBootstraps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := Open(dir, hub, "merge", nil, all(r)); err == nil {
+			if got, err := Open(dir, hub, "merge", nil, all(r), RetryPerPR); err == nil {
 				got.Close()
 				t.Fatal("opened damaged state for writing")
 			}
@@ -155,6 +155,13 @@ func TestInconsistentRetryJournalRefusesWriter(t *testing.T) {
 	stale.RunID, stale.Members = 3, []RunAttempt{{1, 1}, {3, 1}}
 	legacy := member
 	legacy.Action, legacy.RunID = retry, 4
+	onCommit := func(runID int64, head string) record {
+		r := legacy
+		r.RunID, r.Head, r.RetryScope = runID, head, RetryPerCommit
+		return r
+	}
+	invalidScope := legacy
+	invalidScope.RetryScope = "unknown"
 	for _, tc := range []struct {
 		name   string
 		writes []record
@@ -164,6 +171,9 @@ func TestInconsistentRetryJournalRefusesWriter(t *testing.T) {
 		{"duplicate POST", []record{start, member, member}},
 		{"second plan with stale member", []record{start, stale}},
 		{"prior round no longer active", []record{start, legacy, member}},
+		{"unknown retry scope", []record{invalidScope}},
+		{"third round on a returning head", []record{start, onCommit(4, s.Base), onCommit(5, s.Head), onCommit(6, s.Head)}},
+		{"PR-wide third round after a scope switch", []record{onCommit(1, s.Base), onCommit(2, s.Head), legacy}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := stateDir(t)
@@ -174,7 +184,7 @@ func TestInconsistentRetryJournalRefusesWriter(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.Close()
-			if writer, err := Open(dir, hub, "merge", nil, all(r)); err == nil {
+			if writer, err := Open(dir, hub, "merge", nil, all(r), RetryPerPR); err == nil {
 				writer.Close()
 				t.Fatal("opened inconsistent retry history")
 			}
@@ -286,7 +296,7 @@ func TestProcessCrashAfterReservation(t *testing.T) {
 	hub.add(r, 1, s)
 	if dir := os.Getenv(key); dir != "" {
 		if os.Getenv("QUEUE_TEST_EXPECT_BUSY") == "yes" {
-			if e, err := Open(dir, hub, "merge", nil, all(r)); err == nil {
+			if e, err := Open(dir, hub, "merge", nil, all(r), RetryPerPR); err == nil {
 				e.Close()
 				t.Fatal("second process acquired writer lock")
 			}

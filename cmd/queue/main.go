@@ -103,7 +103,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	all := fs.Bool("all-eligible", false, "explicitly process all eligible PRs within the four repositories")
 	allPaths := fs.Bool("all-dependabot-paths", false, "allow any changed path on a verified Dependabot-only PR")
 	maintainerRebase := fs.Bool("maintainer-rebase", false, "post the fixed Dependabot rebase command as the verified maintainer (merge only)")
-	retryFailed := fs.Bool("retry-failed-ci", false, "retry verified failed GitHub Actions jobs in up to two rounds per PR (writes only in merge mode)")
+	retryFailed := fs.Bool("retry-failed-ci", false, "retry verified failed GitHub Actions jobs in up to two rounds (writes only in merge mode)")
+	retryScope := fs.String("retry-budget", string(queue.RetryPerPR), "scope of the two retry rounds: pr or commit (the PR head SHA)")
 	repositoryCI := fs.Bool("repository-ci", false, "use repository-required and observed current-head checks instead of the embedded job list")
 	state := fs.String("state", "/state", "private state directory; persistent storage required for writes")
 	interval := fs.Duration("interval", 0, "time between passes; default 1m authenticated, 2h anonymous")
@@ -165,12 +166,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		RetryFailedCI:          *retryFailed,
 		RepositoryCI:           *repositoryCI,
 	})
-	engine, err := queue.Open(*state, client, *mode, log, pilot)
+	engine, err := queue.Open(*state, client, *mode, log, pilot, queue.RetryScope(*retryScope))
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths, "maintainer_rebase", *maintainerRebase, "retry_failed_ci", *retryFailed, "repository_ci", *repositoryCI)
+	log.Info("worker started", "mode", *mode, "authenticated", inst != nil, "interval", interval.String(), "all_dependabot_paths", *allPaths, "maintainer_rebase", *maintainerRebase, "retry_failed_ci", *retryFailed, "retry_budget", *retryScope, "repository_ci", *repositoryCI)
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		err = engine.Pass(passCtx)

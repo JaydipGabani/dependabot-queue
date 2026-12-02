@@ -18,12 +18,13 @@ import (
 var fixedRepos = Repositories
 
 type Engine struct {
-	api   GitHub
-	mode  string
-	log   *slog.Logger
-	pilot map[string]map[int]bool
-	store *store
-	now   func() time.Time
+	api        GitHub
+	mode       string
+	retryScope RetryScope
+	log        *slog.Logger
+	pilot      map[string]map[int]bool
+	store      *store
+	now        func() time.Time
 
 	pass   sync.Mutex
 	closed bool
@@ -36,7 +37,7 @@ type Engine struct {
 // nonempty pilot. Positive numbers select individual PRs; true at number
 // zero selects ALL eligible PRs in that repository. Only --all-eligible should
 // set that sentinel. False entries grant nothing. The pilot is copied.
-func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[string]map[int]bool) (*Engine, error) {
+func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[string]map[int]bool, retryScope RetryScope) (*Engine, error) {
 	if api == nil || nilValue(reflect.ValueOf(api)) {
 		return nil, errors.New("queue: a GitHub implementation is required")
 	}
@@ -44,6 +45,9 @@ func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[strin
 	case "observe", "approve", "merge":
 	default:
 		return nil, fmt.Errorf("queue: unsupported mode %q", mode)
+	}
+	if retryScope != RetryPerPR && retryScope != RetryPerCommit {
+		return nil, errors.New("queue: retry budget must be pr or commit")
 	}
 	selected := maps.Clone(pilot) // preserve nil (unbounded observe) vs. explicitly empty
 	for repo, numbers := range pilot {
@@ -66,7 +70,7 @@ func Open(dir string, api GitHub, mode string, log *slog.Logger, pilot map[strin
 	if log == nil {
 		log = slog.Default()
 	}
-	e := &Engine{api: api, mode: mode, log: log, pilot: selected, now: time.Now}
+	e := &Engine{api: api, mode: mode, log: log, pilot: selected, retryScope: retryScope, now: time.Now}
 	if mode != "observe" {
 		if len(selected) == 0 {
 			return nil, errors.New("queue: write mode requires an explicit pilot")
@@ -185,7 +189,7 @@ func (e *Engine) poll(ctx context.Context, repo string) error {
 			h = e.store.repos[repo].PRs[n]
 		}
 		now := e.now().UTC()
-		d := decide(e.mode, s, h, now)
+		d := decide(e.mode, e.retryScope, s, h, now)
 		l = l.With("head", s.Head, "base", s.Base, "ci", s.CI)
 		if s.Behind || s.Conflict {
 			l = l.With("behind", s.Behind, "conflict", s.Conflict)
@@ -274,7 +278,7 @@ func (e *Engine) issue(ctx context.Context, repo string, s State, d decision) er
 			return err
 		}
 		s = next
-		d = decide(e.mode, s, e.store.repos[repo].PRs[s.Number], e.now().UTC())
+		d = decide(e.mode, e.retryScope, s, e.store.repos[repo].PRs[s.Number], e.now().UTC())
 		if d.kind != retryMember {
 			return nil
 		}
@@ -330,6 +334,9 @@ func (e *Engine) issueOne(ctx context.Context, repo string, s State, d decision)
 		}
 		if len(d.targets) != 0 {
 			r.RunID, r.Attempt = s.RunID, s.RunAttempt
+			if e.retryScope == RetryPerCommit {
+				r.RetryScope = RetryPerCommit
+			}
 			if kind == retryRound {
 				r.Members = d.targets
 			}
@@ -358,7 +365,7 @@ func (e *Engine) issueOne(ctx context.Context, repo string, s State, d decision)
 	}
 	if len(d.targets) != 0 {
 		e.log.Info("workflow rerun acknowledged", "repo", repo, "pr", s.Number, "head", s.Head,
-			"round", d.round, "max_rounds", maxRetryRounds, "run_id", s.RunID, "run_attempt", s.RunAttempt)
+			"retry_budget", e.retryScope, "round", d.round, "max_rounds", maxRetryRounds, "run_id", s.RunID, "run_attempt", s.RunAttempt)
 	}
 	return nil
 }

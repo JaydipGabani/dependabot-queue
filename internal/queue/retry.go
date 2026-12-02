@@ -13,6 +13,20 @@ const (
 	retryMember    action = "retry-member" // another POST in the last frozen round
 )
 
+type RetryScope string
+
+const (
+	RetryPerPR     RetryScope = "pr"
+	RetryPerCommit RetryScope = "commit"
+)
+
+func (scope RetryScope) limitReason() string {
+	if scope == RetryPerCommit {
+		return "PR head commit retry limit reached"
+	}
+	return "PR lifetime retry limit reached"
+}
+
 func canonicalRuns(runs []RunAttempt) ([]RunAttempt, error) {
 	if len(runs) > MaxRetryRuns {
 		return nil, errors.New("too many failed runs; refusing a partial round")
@@ -28,12 +42,24 @@ func canonicalRuns(runs []RunAttempt) ([]RunAttempt, error) {
 	return runs, nil
 }
 
-// Derived solely from the PR's append-only journal, never from a head SHA,
-// GitHub's attempt counter, or the number of failed workflows in a round.
-type retryHistory struct {
+type retryBudget struct {
 	count int
 	start *record
+}
+
+// Both budgets are reconstructed from the same journal so switching scopes or
+// returning to an earlier commit never forgets a round. Run dedup is PR-wide.
+type retryHistory struct {
+	pr    retryBudget
+	heads map[string]retryBudget
 	sent  map[int64]*record
+}
+
+func (h *retryHistory) budget(scope RetryScope, head string) retryBudget {
+	if scope == RetryPerCommit {
+		return h.heads[head]
+	}
+	return h.pr
 }
 
 func (h *retryHistory) attempted(run RunAttempt) *record {
@@ -48,10 +74,18 @@ func (h *retryHistory) add(r *record) error {
 	if run.ID <= 0 || run.Attempt <= 0 || h.attempted(run) != nil {
 		return errors.New("invalid or repeated retry intent")
 	}
+	scope := r.RetryScope
+	if scope == "" {
+		scope = RetryPerPR // Existing journals predate the scope field.
+	}
+	if scope != RetryPerPR && scope != RetryPerCommit {
+		return errors.New("unknown retry intent scope")
+	}
+	b := h.budget(scope, r.Head)
 	switch r.Action {
 	case retry, retryRound:
-		if h.count >= maxRetryRounds {
-			return errors.New("PR lifetime retry round limit exceeded")
+		if b.count >= maxRetryRounds {
+			return errors.New(scope.limitReason())
 		}
 		if r.Action == retryRound {
 			canonical, err := canonicalRuns(r.Members)
@@ -66,11 +100,14 @@ func (h *retryHistory) add(r *record) error {
 		} else if len(r.Members) != 0 {
 			return errors.New("legacy retry must be a singleton")
 		}
-		h.count++
-		h.start = r
+		if h.heads == nil {
+			h.heads = make(map[string]retryBudget)
+		}
+		h.heads[r.Head] = retryBudget{count: h.heads[r.Head].count + 1, start: r}
+		h.pr = retryBudget{count: h.pr.count + 1, start: r}
 	case retryMember:
-		if len(r.Members) != 0 || h.start == nil || h.start.Action != retryRound ||
-			r.Head != h.start.Head || r.Base != h.start.Base || !slices.Contains(h.start.Members, run) {
+		if len(r.Members) != 0 || b.count > maxRetryRounds || b.start == nil || b.start.Action != retryRound ||
+			r.Head != b.start.Head || r.Base != b.start.Base || !slices.Contains(b.start.Members, run) {
 			return errors.New("retry intent does not belong to the current frozen round")
 		}
 	default:
@@ -83,25 +120,26 @@ func (h *retryHistory) add(r *record) error {
 	return nil
 }
 
-func (h *retryHistory) next(mode string, s State, now time.Time) decision {
+func (h *retryHistory) next(mode string, scope RetryScope, s State, now time.Time) decision {
 	if mode == "approve" {
 		if s.CI == "pending" {
 			return choose(wait, "CI pending")
 		}
 		return choose(skip, "needs a rerun; approval-only mode")
 	}
+	b := h.budget(scope, s.Head)
 	verified := s.FailedRuns
 	if s.CI == "transient" {
 		verified = []RunAttempt{{s.RunID, s.RunAttempt}}
-	} else if h.start != nil && h.start.Action == retryRound && h.start.Head == s.Head && h.start.Base == s.Base {
+	} else if b.count <= maxRetryRounds && b.start != nil && b.start.Action == retryRound && b.start.Head == s.Head && b.start.Base == s.Base {
 		var remaining []RunAttempt
 		for _, run := range verified {
-			if slices.Contains(h.start.Members, run) && h.attempted(run) == nil {
+			if slices.Contains(b.start.Members, run) && h.attempted(run) == nil {
 				remaining = append(remaining, run)
 			}
 		}
 		if len(remaining) != 0 {
-			return decision{kind: retryMember, reason: "finish the frozen retry round", round: h.count, targets: remaining}
+			return decision{kind: retryMember, reason: "finish the frozen retry round", round: b.count, targets: remaining}
 		}
 	}
 
@@ -122,14 +160,14 @@ func (h *retryHistory) next(mode string, s State, now time.Time) decision {
 	if s.CI == "pending" {
 		return choose(wait, "CI pending")
 	}
-	if h.count >= maxRetryRounds {
-		return choose(manual, "PR lifetime retry limit reached")
+	if b.count >= maxRetryRounds {
+		return choose(manual, scope.limitReason())
 	}
 	switch s.CI {
 	case "transient":
-		return decision{kind: retry, reason: "allowlisted transient CI failure", round: h.count + 1, targets: verified}
+		return decision{kind: retry, reason: "allowlisted transient CI failure", round: b.count + 1, targets: verified}
 	case "retryable":
-		return decision{kind: retryRound, reason: "settled verified workflow failures", round: h.count + 1, targets: slices.Clone(verified)}
+		return decision{kind: retryRound, reason: "settled verified workflow failures", round: b.count + 1, targets: slices.Clone(verified)}
 	default:
 		return choose(skip, "no verified retry evidence")
 	}

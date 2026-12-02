@@ -17,7 +17,7 @@ Observation reports every selected candidate, including those behind a waiting P
 | --- | --- |
 | Wrong bot ID, fork, non-`master` base, or unverified/human commits | Skip regardless of file policy; never check out or execute PR code. |
 | Behind/conflicting branch | Request `@dependabot rebase` for this head/base. A posted comment is not a successful rebase. Reinspect the head, base and checks before approving. |
-| Failed CI | With `--retry-failed-ci`, rerun the failed jobs of each verified affected Actions workflow in up to **two rounds per PR**, including failed tests, cancelled jobs and timeouts. Wait for the new results; never approve an unsuccessful check. Without the flag, retry only proven runner-acquisition failures. |
+| Failed CI | The merge overlay retries failed jobs in each verified affected Actions workflow in up to **two rounds per PR head commit**, including failed tests, cancellations and timeouts. Wait for the results; never approve an unsuccessful check. Without `--retry-failed-ci`, retry only proven runner-acquisition failures. |
 | Green current commit | Submit an explicitly automated approval **on that SHA** using the authorized maintainer's GitHub App user token. |
 | GitHub auto-merge is already enabled | Approve the eligible green head and let GitHub finish with the **existing** squash, merge, or rebase method. Never submit a competing direct merge. |
 | GitHub counts that review and reports the PR clean, with no auto-merge enabled | Reinspect, then squash-merge with GitHub's expected-head-SHA guard. Never bypass a protection or required merge queue. |
@@ -218,18 +218,21 @@ confirmed installation comment with no progress for 10 minutes can be followed b
 one maintainer comment for the same head/base. An ambiguous write is never replayed.
 See the [journal and rollback rules](internal/queue/README.md#state-and-recovery).
 
-The merge overlay enables `--retry-failed-ci`. For example, if a PR has both a failed
+The merge overlay enables `--retry-failed-ci --retry-budget=commit`. For example, if a PR has both a failed
 unit-test run and a failed E2E run, round one requests **failed jobs only** in each run.
 If only E2E stays red, round two retries only E2E. GitHub may also rerun dependent jobs;
 the worker does not request a full workflow rerun. The budget counts **worker-issued**
-rounds for the PR, not GitHub's attempt number on an individual run. A restart, a
-maintainer rerun or a rebase does not reset that budget. GitHub's own
+rounds, not GitHub's attempt number on an individual run. A rebase to a **new head SHA**
+gets two rounds of its own. A restart, a change to the base alone, or a maintainer rerun
+does not replenish them. Returning to an earlier head uses its remaining rounds.
+Omitting `--retry-budget` keeps the CLI default of two rounds for the entire PR. GitHub's own
 [rerun limits](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 also apply. A stale green result, an untrusted check provider, or someone else's run
 never authorizes a review.
 `observe` can report this policy without dispatching it, and `approve` never reruns CI.
-To stop broad retries, remove `--retry-failed-ci` while keeping the current image and
-journal. Do not roll back the journal or replace its PVC to recover the retry budget.
+To restore the PR-wide cap, set `--retry-budget=pr` **on this image**. To stop broad
+retries, remove `--retry-failed-ci`. Keep the journal and its PVC; do not downgrade
+the image after the first commit-scoped retry. See [state and recovery](internal/queue/README.md#state-and-recovery).
 
 ```sh
 kubectl --context "$CONTEXT" -n dependabot-queue patch deployment/worker \

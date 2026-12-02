@@ -216,11 +216,12 @@ func TestAmbiguousMemberQuarantinesEntirePRAcrossRestart(t *testing.T) {
 	}
 	hub.want(t, r, "retry:1", "retry:1", "merge:2")
 	e.Close()
-	e = openTestEngine(t, dir, hub, "merge", all(r))
+	e = openTestEngineWithScope(t, dir, hub, "merge", all(r), RetryPerCommit)
 	hub.onWrite = nil
 	pass(t, e) // never send even the known-unsent sibling
 	s = ready(1)
 	s.Head = strings.Repeat("a", 40)
+	s.CI, s.FailedRuns = "retryable", []RunAttempt{{40, 1}}
 	hub.update(r, s)
 	pass(t, e)
 	hub.want(t, r, "retry:1", "retry:1", "merge:2")
@@ -330,6 +331,77 @@ func TestRetryEvidenceBoundAndContradictions(t *testing.T) {
 			t.Fatalf("malformed evidence authorized %s on #%d", call.kind, call.s.Number)
 		}
 	}
+}
+
+func TestCommitBudgetAcrossUpgradeRestartAndReturningHead(t *testing.T) {
+	r, hub, dir := Repositories[0], newHub(), stateDir(t)
+	s := ready(4954)
+	oldHead, newHead := s.Head, strings.Repeat("c", 40)
+	hub.add(r, 1, s)
+	open := func(scope RetryScope) *Engine { return openTestEngineWithScope(t, dir, hub, "merge", all(r), scope) }
+	try := func(e *Engine, head string, targets ...RunAttempt) {
+		t.Helper()
+		s.Head, s.CI, s.FailedRuns = head, "retryable", targets
+		hub.update(r, s)
+		pass(t, e)
+	}
+	a1, a2 := RunAttempt{10, 1}, RunAttempt{10, 2}
+	b1, c1, b2 := RunAttempt{20, 1}, RunAttempt{30, 1}, RunAttempt{20, 2}
+	e := open(RetryPerPR)
+	s.CI, s.RunID, s.RunAttempt = "transient", a1.ID, a1.Attempt
+	hub.update(r, s)
+	pass(t, e) // A legacy singleton and a frozen round exhaust the original head.
+	try(e, oldHead, a2)
+	e.Close()
+	e = open(RetryPerCommit)
+	s.Base = strings.Repeat("d", 40)
+	try(e, oldHead, RunAttempt{10, 3}) // Base-only movement cannot buy another round.
+	wantRetries(t, hub, r, a1, a2)
+	try(e, newHead, b1, c1)
+	wantRetries(t, hub, r, a1, a2, b1, c1)
+	e.Close()
+
+	e = open(RetryPerPR) // Switching back must read the journal and not grant more retries.
+	try(e, newHead, b2)
+	wantRetries(t, hub, r, a1, a2, b1, c1)
+	e.Close()
+	e = open(RetryPerCommit)
+	try(e, oldHead, RunAttempt{10, 3})
+	try(e, newHead, b2)
+	e.Close()
+	e = open(RetryPerCommit)
+	try(e, newHead, RunAttempt{20, 3})
+	try(e, oldHead, RunAttempt{11, 1}) // Same exhausted SHA, even with a different workflow.
+	wantRetries(t, hub, r, a1, a2, b1, c1, b2)
+}
+
+func TestCommitBudgetKeepsPartialRoundsSeparateByHead(t *testing.T) {
+	r, hub, dir := Repositories[1], newHub(), stateDir(t)
+	s := ready(1)
+	oldHead := s.Head
+	a, b, c := RunAttempt{10, 1}, RunAttempt{20, 1}, RunAttempt{30, 1}
+	s.CI, s.FailedRuns = "retryable", []RunAttempt{a, b}
+	hub.add(r, 1, s)
+	open := func() *Engine { return openTestEngineWithScope(t, dir, hub, "merge", all(r), RetryPerCommit) }
+	e := open()
+	hub.onWrite = func(_ context.Context, call call) error {
+		if call.s.RunID == a.ID {
+			s.Head, s.CI, s.FailedRuns = strings.Repeat("a", 40), "pending", nil
+			hub.update(r, s)
+		}
+		return nil
+	}
+	pass(t, e)
+	s.CI, s.FailedRuns = "retryable", []RunAttempt{c}
+	hub.update(r, s)
+	pass(t, e)
+	e.Close()
+	e = open()
+	s.Head, s.CI, s.FailedRuns = oldHead, "pending", []RunAttempt{b}
+	hub.update(r, s)
+	pass(t, e) // Only finish the previously frozen round for this exact head and base.
+	pass(t, e)
+	wantRetries(t, hub, r, a, c, b)
 }
 
 func TestObservePlanAndDurablePerPOSTLogs(t *testing.T) {

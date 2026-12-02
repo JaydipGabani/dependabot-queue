@@ -18,7 +18,7 @@ func (f dispatchTransport) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 func openFixtureQueue(t *testing.T, dir string, c *Client, mode string) *queue.Engine {
 	t.Helper()
-	e, err := queue.Open(dir, c, mode, nil, map[string]map[int]bool{testRepo: {7: true}})
+	e, err := queue.Open(dir, c, mode, nil, map[string]map[int]bool{testRepo: {7: true}}, queue.RetryPerPR)
 	if err != nil {
 		t.Fatal(err)
 	}

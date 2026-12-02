@@ -93,7 +93,7 @@ func validateState(number int, s *State) error {
 	return nil
 }
 
-func decide(mode string, s State, h history, now time.Time) decision {
+func decide(mode string, scope RetryScope, s State, h history, now time.Time) decision {
 	if !s.Eligible {
 		return choose(skip, "ineligible")
 	}
@@ -131,8 +131,8 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		return choose(manual, "changes requested")
 	case s.CI == "failed":
 		return choose(manual, "genuine or unclassified CI failure")
-	case s.CI == "transient" && retries.count >= maxRetryRounds && retries.attempted(RunAttempt{s.RunID, s.RunAttempt}) == nil:
-		return choose(manual, "PR lifetime retry limit reached")
+	case s.CI == "transient" && retries.budget(scope, s.Head).count >= maxRetryRounds && retries.attempted(RunAttempt{s.RunID, s.RunAttempt}) == nil:
+		return choose(manual, scope.limitReason())
 	case s.Behind || s.Conflict || s.CI == "missing":
 		if mode == "approve" {
 			return choose(skip, "needs a rebase; approval-only mode")
@@ -148,7 +148,7 @@ func decide(mode string, s State, h history, now time.Time) decision {
 		}
 		return choose(rebase, "behind, conflicting or missing expected checks")
 	case s.CI == "transient" || s.CI == "retryable" || s.CI == "pending":
-		return retries.next(mode, s, now)
+		return retries.next(mode, scope, s, now)
 	case s.CI != "green":
 		return choose(skip, "no positive CI evidence")
 	case !s.OwnApproval:

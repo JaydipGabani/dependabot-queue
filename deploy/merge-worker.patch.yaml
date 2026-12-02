@@ -3,4 +3,4 @@ spec:
     spec:
       containers:
         - name: worker
-          args: ["--mode=merge", "--all-eligible", "--all-dependabot-paths", "--maintainer-rebase", "--retry-failed-ci", "--repository-ci", "--state=/state/queue", "--interval=1m"]
+          args: ["--mode=merge", "--all-eligible", "--all-dependabot-paths", "--maintainer-rebase", "--retry-failed-ci", "--retry-budget=commit", "--repository-ci", "--state=/state/queue", "--interval=1m"]

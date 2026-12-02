@@ -22,14 +22,15 @@ const (
 )
 
 type record struct {
-	Action    action       `json:"action"`
-	Head      string       `json:"head"`
-	Base      string       `json:"base"`
-	At        time.Time    `json:"at"`
-	RunID     int64        `json:"run_id,omitempty"`
-	Attempt   int          `json:"attempt,omitempty"`
-	Members   []RunAttempt `json:"members,omitempty"`
-	Confirmed bool         `json:"confirmed"`
+	Action     action       `json:"action"`
+	Head       string       `json:"head"`
+	Base       string       `json:"base"`
+	At         time.Time    `json:"at"`
+	RunID      int64        `json:"run_id,omitempty"`
+	Attempt    int          `json:"attempt,omitempty"`
+	RetryScope RetryScope   `json:"retry_scope,omitempty"`
+	Members    []RunAttempt `json:"members,omitempty"`
+	Confirmed  bool         `json:"confirmed"`
 }
 
 type manualNote struct {
@@ -120,7 +121,7 @@ func openStore(path string) (_ *store, err error) {
 			continue
 		}
 		// A nonempty directory must contain ALL four checkpoints. A missing
-		// one may have held a write intent or a lifetime retry budget.
+		// one may have held a write intent or prior retry rounds.
 		raw, err := readPrivate(s.path(repo))
 		if err != nil {
 			return nil, fmt.Errorf("queue: incomplete or unreadable state for %s: %w", repo, err)
@@ -237,8 +238,8 @@ func (h history) validate() error {
 		}
 		switch r.Action {
 		case rebase, maintainerRebase, approve, merge:
-			if len(r.Members) != 0 {
-				return errors.New("unexpected retry round members")
+			if len(r.Members) != 0 || r.RetryScope != "" {
+				return errors.New("unexpected retry data on a non-retry intent")
 			}
 		case retry, retryRound, retryMember:
 			if err := retries.add(r); err != nil {

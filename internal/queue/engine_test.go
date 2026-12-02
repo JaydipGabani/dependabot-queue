@@ -127,7 +127,12 @@ func (f *fakeHub) want(t *testing.T, repo string, expected ...string) {
 
 func openTestEngine(t *testing.T, dir string, api GitHub, mode string, pilots map[string]map[int]bool) *Engine {
 	t.Helper()
-	e, err := Open(dir, api, mode, slog.New(slog.NewTextHandler(io.Discard, nil)), pilots)
+	return openTestEngineWithScope(t, dir, api, mode, pilots, RetryPerPR)
+}
+
+func openTestEngineWithScope(t *testing.T, dir string, api GitHub, mode string, pilots map[string]map[int]bool, scope RetryScope) *Engine {
+	t.Helper()
+	e, err := Open(dir, api, mode, slog.New(slog.NewTextHandler(io.Discard, nil)), pilots, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +227,7 @@ func TestPilotAndModeValidation(t *testing.T) {
 		{hub, "merge", all("another/repo")}, {hub, "observe", all("another/repo")},
 		{hub, "merge", map[string]map[int]bool{r: {-1: false, 0: true}}},
 	} {
-		if e, err := Open(t.TempDir(), tc.api, tc.mode, nil, tc.pilot); err == nil {
+		if e, err := Open(t.TempDir(), tc.api, tc.mode, nil, tc.pilot, RetryPerPR); err == nil {
 			e.Close()
 			t.Fatalf("accepted invalid mode=%q pilot=%v api=%T", tc.mode, tc.pilot, tc.api)
 		}
@@ -259,7 +264,7 @@ func TestObserveReportsEveryCandidateWithoutStateOrMutations(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	path := filepath.Join(t.TempDir(), "no-state")
-	e, err := Open(path, hub, "observe", slog.New(slog.NewJSONHandler(&logs, nil)), nil)
+	e, err := Open(path, hub, "observe", slog.New(slog.NewJSONHandler(&logs, nil)), nil, RetryPerPR)
 	if err != nil {
 		t.Fatal(err)
 	}
